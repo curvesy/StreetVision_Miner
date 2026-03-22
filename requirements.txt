@@ -1,0 +1,14 @@
+pyarrow
+pandas
+numpy
+pillow
+datasets
+transformers
+torch
+torchvision
+tqdm
+tensorboardX
+scikit-learn
+accelerate
+tensorboard
+zod[cli]

@@ -1,0 +1,55 @@
+"""
+Roadwork Classifier Model System
+
+A professional-grade model module supporting:
+    - DINOv3 ViT backbones with custom classification heads
+    - C-RADIOv4-H baseline comparison
+    - PEFT adapters (LoRA, DoRA, DeLoRA)
+    - Focal Loss and ASL
+    - EMA smoothing
+    - Model soup (uniform and greedy)
+
+Example:
+    >>> from roadwork_classifier.config import get_experiment
+    >>> from roadwork_classifier.model import build_model
+    >>> 
+    >>> config = get_experiment("dinov3_lora_baseline")
+    >>> processor, model = build_model(config)
+    >>> print(model)
+"""
+
+from .registry import build_model
+from .dinov3 import DINOv3Classifier, build_dinov3, freeze_backbone, unfreeze_backbone, unfreeze_last_n_blocks
+from .adapters import apply_adapter, save_peft_model, load_peft_model
+from .losses import FocalLoss, build_loss, make_compute_loss_func
+from .ema import EMACallback
+from .soup import uniform_soup_peft, greedy_soup_peft, load_adapter_weights
+
+__all__ = [
+    # Registry
+    "build_model",
+    # DINOv3
+    "DINOv3Classifier",
+    "build_dinov3",
+    "freeze_backbone",
+    "unfreeze_backbone",
+    "unfreeze_last_n_blocks",
+    # Adapters
+    "apply_adapter",
+    "save_peft_model",
+    "load_peft_model",
+    # Losses
+    "FocalLoss",
+    "AsymmetricLossSingleLabel",
+    "build_loss",
+    "make_compute_loss_func",
+    # EMA
+    "EMACallback",
+    # Soup
+    "uniform_soup",
+    "greedy_soup",
+    "greedy_soup_peft",
+    "load_adapter_weights",
+]
+
+__version__ = "1.0.0"

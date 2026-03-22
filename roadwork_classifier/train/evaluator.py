@@ -1,0 +1,338 @@
+"""
+Full evaluation with TTA, calibration, and per-slice metrics.
+
+Evaluation matrix:
+- Raw vs Calibrated probabilities
+- No-TTA vs TTA inference
+- Per-domain (real/synthetic) slice metrics
+- Conformal prediction coverage
+"""
+
+import json
+import numpy as np
+import torch
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple, Any
+from sklearn.metrics import brier_score_loss
+
+from .metrics import compute_slice_metrics, _softmax, compute_metrics
+from .calibration import compute_ece, select_best_calibration
+
+
+class Evaluator:
+    """Full evaluation pipeline with calibration and TTA.
+    
+    Runs comprehensive evaluation matrix:
+    1. Raw logits collection
+    2. Calibration fitting (if calibrator provided)
+    3. TTA inference (if TTA provided)
+    4. Metrics computation at optimal thresholds
+    5. Per-slice (domain) analysis
+    """
+    
+    def __init__(
+        self,
+        model,
+        processor,
+        config,
+        calibrator=None,
+        tta=None,
+    ):
+        """Initialize evaluator.
+        
+        Args:
+            model: Model to evaluate
+            processor: Image processor
+            config: TrainConfig
+            calibrator: Optional calibrator (DomainAwareCalibrator, etc.)
+            tta: Optional TTA handler
+        """
+        self.model = model
+        self.processor = processor
+        self.config = config
+        self.calibrator = calibrator
+        self.tta = tta
+    
+    @torch.no_grad()
+    def collect_logits(
+        self,
+        dataset,
+        batch_size: int = 32,
+    ) -> Tuple[np.ndarray, np.ndarray, List[str]]:
+        """Collect all logits, labels, and domains from a dataset.
+        
+        Args:
+            dataset: HF dataset with pixel_values and labels
+            batch_size: Batch size for inference
+            
+        Returns:
+            (logits, labels, domains) tuple
+        """
+        self.model.eval()
+        device = next(self.model.parameters()).device
+        
+        all_logits = []
+        all_labels = []
+        all_domains = []
+        
+        # Batch inference for efficiency
+        for i in range(0, len(dataset), batch_size):
+            batch = dataset[i:i + batch_size]
+            
+            # Stack pixel values
+            if "pixel_values" in batch:
+                pixel_values = torch.stack([
+                    torch.tensor(pv) if not isinstance(pv, torch.Tensor) else pv
+                    for pv in batch["pixel_values"]
+                ]).to(device)
+            else:
+                # Fallback: process raw images
+                raise ValueError("Dataset must have 'pixel_values' column")
+            
+            # Forward pass
+            outputs = self.model(pixel_values=pixel_values)
+            
+            # Extract logits
+            if isinstance(outputs, dict):
+                logits = outputs["logits"]
+            else:
+                logits = outputs.logits
+            
+            all_logits.append(logits.cpu().numpy())
+            all_labels.extend(batch["label"])
+            all_domains.extend(batch.get("domain_type", ["unknown"] * len(batch["label"])))
+        
+        return (
+            np.concatenate(all_logits, axis=0),
+            np.array(all_labels),
+            all_domains,
+        )
+    
+    @torch.no_grad()
+    def collect_logits_tta(
+        self,
+        dataset,
+        batch_size: int = 8,  # Smaller for TTA memory
+    ) -> Tuple[np.ndarray, np.ndarray, List[str]]:
+        """Collect logits with Test-Time Augmentation.
+        
+        Args:
+            dataset: HF dataset
+            batch_size: Batch size (smaller due to TTA memory)
+            
+        Returns:
+            (logits, labels, domains) tuple
+        """
+        if self.tta is None:
+            return self.collect_logits(dataset, batch_size)
+        
+        self.model.eval()
+        device = next(self.model.parameters()).device
+        
+        all_logits = []
+        all_labels = []
+        all_domains = []
+        
+        for sample in dataset:
+            pixel_values = sample["pixel_values"]
+            if not isinstance(pixel_values, torch.Tensor):
+                pixel_values = torch.tensor(pixel_values)
+            
+            # TTA inference
+            tta_logits = self.tta.predict(self.model, pixel_values, device)
+            all_logits.append(tta_logits.mean(axis=0))  # Average over TTA views
+            
+            all_labels.append(sample["label"])
+            all_domains.append(sample.get("domain_type", "unknown"))
+        
+        return (
+            np.array(all_logits),
+            np.array(all_labels),
+            all_domains,
+        )
+    
+    def _eval_at(
+        self,
+        probs: np.ndarray,
+        labels: np.ndarray,
+        domains: List[str],
+        name: str,
+    ) -> Dict[str, Any]:
+        """Evaluate at given probabilities.
+        
+        Args:
+            probs: Positive class probabilities
+            labels: Ground truth labels
+            domains: Domain for each sample
+            name: Evaluation name for logging
+            
+        Returns:
+            Metrics dictionary
+        """
+        # Find best threshold on balanced_accuracy
+        best_t, best_bal = 0.5, 0.0
+        for t in np.arange(0.05, 0.95, 0.01):
+            preds = (probs > t).astype(int)
+            from sklearn.metrics import balanced_accuracy_score
+            bal = balanced_accuracy_score(labels, preds)
+            if bal > best_bal:
+                best_bal = bal
+                best_t = t
+        
+        # Compute metrics at best threshold
+        preds = (probs > best_t).astype(int)
+        
+        from sklearn.metrics import (
+            accuracy_score,
+            matthews_corrcoef,
+            precision_recall_fscore_support,
+            roc_auc_score,
+        )
+        
+        p, r, f1, _ = precision_recall_fscore_support(
+            labels, preds, average="binary", zero_division=0
+        )
+        
+        metrics = {
+            "name": name,
+            "threshold": float(best_t),
+            "accuracy": float(accuracy_score(labels, preds)),
+            "balanced_accuracy": float(best_bal),
+            "mcc": float(matthews_corrcoef(labels, preds)),
+            "precision": float(p),
+            "recall": float(r),
+            "f1": float(f1),
+            "auroc": float(roc_auc_score(labels, probs)),
+            "ece": compute_ece(probs, labels),
+            "brier": float(brier_score_loss(labels, probs)),
+            "n_samples": len(labels),
+        }
+        
+        # Per-slice metrics
+        metrics["slices"] = compute_slice_metrics(probs, labels, domains, best_t)
+        
+        return metrics
+    
+    def run_eval_matrix(
+        self,
+        dataset,
+        output_dir: str,
+        fit_calibrator: bool = True,
+    ) -> Dict[str, Any]:
+        """Run full evaluation matrix.
+        
+        Evaluates:
+        - Raw, no TTA
+        - Raw, with TTA (if available)
+        - Calibrated, no TTA (if calibrator available)
+        - Calibrated, with TTA (if both available)
+        
+        Args:
+            dataset: Validation dataset
+            output_dir: Directory to save results
+            fit_calibrator: Whether to fit calibrator on this dataset
+            
+        Returns:
+            Evaluation results dictionary
+        """
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        
+        results = {}
+        
+        # Collect raw logits (no TTA)
+        print("Collecting raw logits...")
+        logits, labels, domains = self.collect_logits(dataset)
+        probs = _softmax(logits)[:, 1]
+        
+        # Raw, no TTA
+        results["raw_no_tta"] = self._eval_at(probs, labels, domains, "raw_no_tta")
+        
+        # Raw, with TTA
+        if self.tta is not None:
+            print("Collecting TTA logits...")
+            logits_tta, _, _ = self.collect_logits_tta(dataset)
+            probs_tta = _softmax(logits_tta)[:, 1]
+            results["raw_tta"] = self._eval_at(probs_tta, labels, domains, "raw_tta")
+        
+        # Calibration
+        if self.calibrator is not None and fit_calibrator:
+            print("Fitting calibrator...")
+            
+            # Fit on current data
+            if hasattr(self.calibrator, 'fit'):
+                try:
+                    self.calibrator.fit(probs, labels, domains, logits)
+                    
+                    # Calibrated, no TTA
+                    cal_probs = self.calibrator.predict_proba(probs, domains, logits)[:, 1]
+                    results["cal_no_tta"] = self._eval_at(
+                        cal_probs, labels, domains, "cal_no_tta"
+                    )
+                    
+                    # Calibration comparison
+                    policy, cal_metrics = select_best_calibration(probs, cal_probs, labels)
+                    results["calibration_policy"] = policy
+                    results["calibration_comparison"] = cal_metrics
+                    
+                    # Calibrated, with TTA
+                    if self.tta is not None:
+                        cal_probs_tta = self.calibrator.predict_proba(
+                            probs_tta, domains, logits_tta
+                        )[:, 1]
+                        results["cal_tta"] = self._eval_at(
+                            cal_probs_tta, labels, domains, "cal_tta"
+                        )
+                    
+                except Exception as e:
+                    print(f"Calibration failed: {e}")
+                    results["calibration_error"] = str(e)
+        
+        # Save results
+        results_path = output_dir / "eval_matrix.json"
+        with open(results_path, "w") as f:
+            json.dump(results, f, indent=2)
+        
+        print(f"Evaluation results saved to {results_path}")
+        return results
+    
+    def evaluate_split(
+        self,
+        dataset,
+        split_name: str,
+        output_dir: str,
+    ) -> Dict[str, Any]:
+        """Evaluate a single split and save metrics.
+        
+        Args:
+            dataset: Dataset to evaluate
+            split_name: Name of split (e.g., 'val_model', 'test')
+            output_dir: Directory to save results
+            
+        Returns:
+            Metrics dictionary
+        """
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        
+        # Collect logits
+        logits, labels, domains = self.collect_logits(dataset)
+        
+        # Compute metrics
+        eval_pred = (logits, labels)
+        metrics = compute_metrics(eval_pred, threshold_sweep=True)
+        
+        # Add split name
+        metrics["split"] = split_name
+        
+        # Per-slice metrics
+        probs = _softmax(logits)[:, 1]
+        best_t = metrics["best_threshold"]
+        metrics["slices"] = compute_slice_metrics(probs, labels, domains, best_t)
+        
+        # Save
+        output_path = output_dir / f"{split_name}_metrics.json"
+        with open(output_path, "w") as f:
+            json.dump(metrics, f, indent=2)
+        
+        return metrics

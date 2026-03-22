@@ -1,0 +1,197 @@
+"""
+Model soup for averaging multiple checkpoints.
+
+Model soup averages weights from multiple trained checkpoints.
+Often improves accuracy without additional training.
+
+Supports:
+    - Uniform soup: simple average of all checkpoints
+    - Greedy soup: iteratively add only if validation improves
+    - PEFT-aware soup: handles adapter weights and classifier head
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable
+
+import torch
+
+if TYPE_CHECKING:
+    from .dinov3 import DINOv3Classifier
+
+
+# Prefixes for adapter weight identification
+ADAPTER_PREFIXES = ("lora_A", "lora_B", "lora_magnitude_vector", "delora_")
+
+
+def load_adapter_weights(checkpoint_dir: str | Path) -> dict[str, torch.Tensor]:
+    """Load adapter weights, auto-detecting safetensors vs bin format.
+    
+    Args:
+        checkpoint_dir: Directory with backbone_adapter subfolder
+        
+    Returns:
+        Dictionary of adapter weights
+    """
+    checkpoint_dir = Path(checkpoint_dir)
+    adapter_dir = checkpoint_dir / "backbone_adapter"
+    
+    # Try safetensors first (PEFT 0.9+ default)
+    st_path = adapter_dir / "adapter_model.safetensors"
+    bin_path = adapter_dir / "adapter_model.bin"
+    
+    if st_path.exists():
+        import safetensors.torch
+        return safetensors.torch.load_file(str(st_path), device="cpu")
+    elif bin_path.exists():
+        return torch.load(str(bin_path), map_location="cpu", weights_only=True)
+    else:
+        raise FileNotFoundError(f"No adapter weights found in {adapter_dir}")
+
+
+def uniform_soup_peft(
+    model: DINOv3Classifier,
+    checkpoint_dirs: list[str | Path],
+) -> None:
+    """PEFT-aware uniform soup: average adapter weights AND classifier head.
+    
+    Unlike uniform_soup which requires full model checkpoints, this works
+    with the PEFT format: backbone_adapter/ + classifier_head.pt
+    
+    Args:
+        model: Base model (without loaded weights)
+        checkpoint_dirs: List of checkpoint directories with adapter + head
+    """
+    if len(checkpoint_dirs) < 2:
+        raise ValueError(f"Need at least 2 checkpoints for soup, got {len(checkpoint_dirs)}")
+    
+    # Load first checkpoint to initialize
+    first_adapter = load_adapter_weights(checkpoint_dirs[0])
+    adapter_weights = {k: v.clone().float() for k, v in first_adapter.items()
+                      if any(pfx in k for pfx in ADAPTER_PREFIXES)}
+    
+    head_path = Path(checkpoint_dirs[0]) / "classifier_head.pt"
+    head_state = torch.load(head_path, weights_only=True)
+    head_weights = {k: v.clone().float() for k, v in head_state["classifier"].items()}
+    
+    # Sum remaining checkpoints
+    for ckpt_dir in checkpoint_dirs[1:]:
+        raw_weights = load_adapter_weights(ckpt_dir)
+        for k in adapter_weights:
+            if k in raw_weights:
+                adapter_weights[k] += raw_weights[k].float()
+        
+        head_path = Path(ckpt_dir) / "classifier_head.pt"
+        head_state = torch.load(head_path, weights_only=True)
+        for k in head_weights:
+            head_weights[k] += head_state["classifier"][k].float()
+    
+    # Divide by count
+    n = len(checkpoint_dirs)
+    for k in adapter_weights:
+        adapter_weights[k] /= n
+    for k in head_weights:
+        head_weights[k] /= n
+    
+    # Load averaged weights
+    model.backbone.load_state_dict(
+        {**model.backbone.state_dict(), **adapter_weights},
+        strict=False
+    )
+    model.classifier.load_state_dict(head_weights)
+    
+    print(f"Uniform PEFT soup: averaged {len(checkpoint_dirs)} checkpoints")
+
+
+def greedy_soup_peft(
+    model: DINOv3Classifier,
+    checkpoint_dirs: list[str | Path],
+    val_fn: Callable[[DINOv3Classifier], float],
+) -> list[str | Path]:
+    """PEFT-aware greedy soup: averages adapter weights AND classifier head.
+    
+    Args:
+        model: Base model (without loaded weights)
+        checkpoint_dirs: List of checkpoint directories with adapter + head
+        val_fn: Function(model) -> float (higher is better)
+        
+    Returns:
+        List of checkpoint dirs included in final soup
+    """
+    if not checkpoint_dirs:
+        return []
+    
+    best_val = -float("inf")
+    included = []
+    soup_adapter_weights: dict[str, torch.Tensor] | None = None
+    soup_head_weights: dict[str, torch.Tensor] | None = None
+    
+    print(f"Starting greedy PEFT soup with {len(checkpoint_dirs)} checkpoints...")
+    
+    for ckpt_dir in checkpoint_dirs:
+        # Load adapter weights
+        raw_weights = load_adapter_weights(ckpt_dir)
+        adapter_weights = {
+            k: v.clone() for k, v in raw_weights.items()
+            if any(pfx in k for pfx in ADAPTER_PREFIXES)
+        }
+        
+        # Load classifier head
+        head_path = Path(ckpt_dir) / "classifier_head.pt"
+        head_state = torch.load(head_path, weights_only=True)
+        head_weights = head_state["classifier"]
+        
+        if soup_adapter_weights is None:
+            # First checkpoint
+            soup_adapter_weights = adapter_weights
+            soup_head_weights = head_weights
+            
+            # Load into model
+            model.backbone.load_state_dict(
+                {**model.backbone.state_dict(), **adapter_weights},
+                strict=False
+            )
+            model.classifier.load_state_dict(head_weights)
+            
+            best_val = val_fn(model)
+            included.append(ckpt_dir)
+            print(f"  Initial: {Path(ckpt_dir).name} -> {best_val:.4f}")
+        else:
+            # Try averaging with this checkpoint
+            trial_adapter = {
+                k: (soup_adapter_weights[k] * len(included) + adapter_weights[k]) / (len(included) + 1)
+                for k in soup_adapter_weights
+            }
+            trial_head = {
+                k: (soup_head_weights[k] * len(included) + head_weights[k]) / (len(included) + 1)
+                for k in soup_head_weights
+            }
+            
+            # Load trial weights
+            model.backbone.load_state_dict(
+                {**model.backbone.state_dict(), **trial_adapter},
+                strict=False
+            )
+            model.classifier.load_state_dict(trial_head)
+            
+            score = val_fn(model)
+            
+            if score > best_val:
+                best_val = score
+                soup_adapter_weights = trial_adapter
+                soup_head_weights = trial_head
+                included.append(ckpt_dir)
+                print(f"  Added: {Path(ckpt_dir).name} -> {score:.4f} (improved)")
+            else:
+                # Restore previous soup
+                model.backbone.load_state_dict(
+                    {**model.backbone.state_dict(), **soup_adapter_weights},
+                    strict=False
+                )
+                model.classifier.load_state_dict(soup_head_weights)
+                print(f"  Skipped: {Path(ckpt_dir).name} -> {score:.4f} (worse)")
+    
+    print(f"Greedy PEFT soup: included {len(included)}/{len(checkpoint_dirs)}")
+    return included

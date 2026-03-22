@@ -1,0 +1,155 @@
+"""
+HF Trainer factory with v5 compute_loss_func hook.
+
+2026 best practices:
+- Use compute_loss_func instead of subclassing Trainer (cleaner, v5 native)
+- preprocess_logits_for_metrics with detach().cpu() (not argmax) for AUROC/ECE
+- Gradient accumulation handled via num_items_in_batch in loss_fn
+- torch.compile with reduce-overhead mode
+- BF16 mixed precision
+"""
+
+import multiprocessing
+from typing import Optional, Callable
+
+from transformers import Trainer, TrainingArguments, EarlyStoppingCallback
+
+from ..model.losses import build_loss, make_compute_loss_func
+from ..model.ema import EMACallback
+from ..data.collators import CutMixMixUpCollator
+
+
+def build_trainer(
+    model,
+    config,
+    train_dataset,
+    val_dataset,
+    compute_metrics_fn: Optional[Callable] = None,
+    stage: str = "peft",
+) -> Trainer:
+    """Build HF Trainer using v5 compute_loss_func hook.
+    
+    No subclassing needed - uses native Trainer with callbacks and hooks.
+    
+    Args:
+        model: Model to train
+        config: TrainConfig with all hyperparameters
+        train_dataset: Training dataset
+        val_dataset: Validation dataset
+        compute_metrics_fn: Metrics function for evaluation
+        stage: Training stage ('smoke', 'peft', 'partial')
+        
+    Returns:
+        Configured HF Trainer
+    """
+    # Build loss function with gradient accumulation support
+    loss_fn = build_loss(config)
+    compute_loss_func = make_compute_loss_func(loss_fn)
+    
+    # Determine training epochs and LR based on stage
+    if stage == "smoke":
+        num_epochs = config.epochs_smoke
+        learning_rate = config.lr_peft
+        torch_compile = False  # Disable compile for smoke test
+    elif stage == "partial":
+        num_epochs = config.epochs_partial
+        learning_rate = config.lr_partial
+        torch_compile = config.torch_compile
+    else:  # peft
+        num_epochs = config.epochs_peft
+        learning_rate = config.lr_peft
+        torch_compile = config.torch_compile
+    
+    # Training arguments
+    args = TrainingArguments(
+        output_dir=f"{config.output_root}/{config.run_name}",
+        num_train_epochs=num_epochs,
+        per_device_train_batch_size=config.batch_size,
+        per_device_eval_batch_size=config.batch_size * 2,
+        gradient_accumulation_steps=config.grad_accum,
+        gradient_checkpointing=config.gradient_checkpointing,
+        learning_rate=learning_rate,
+        weight_decay=config.weight_decay,
+        adam_beta1=0.9,
+        adam_beta2=0.999,
+        adam_epsilon=config.adam_epsilon,
+        max_grad_norm=config.grad_clip,
+        warmup_steps=max(1, int(
+            config.warmup_ratio * num_epochs * len(train_dataset)
+            / (config.batch_size * config.grad_accum)
+        )),
+        lr_scheduler_type=config.lr_scheduler,
+        
+        # Mixed precision — bf16 preferred on A100/H100; fp16 off by default
+        bf16=config.bf16,
+        fp16=False,
+        
+        # torch.compile
+        torch_compile=torch_compile,
+        torch_compile_mode=config.compile_mode if torch_compile else None,
+        
+        # Data loading
+        dataloader_num_workers=min(8, multiprocessing.cpu_count()),
+        dataloader_pin_memory=True,
+        dataloader_persistent_workers=True,
+        
+        # Evaluation and checkpointing
+        eval_strategy="epoch",
+        save_strategy="epoch",
+        logging_strategy="steps",
+        logging_steps=50,
+        save_total_limit=config.save_top_k,
+        load_best_model_at_end=True,
+        metric_for_best_model="eval_mcc",  # MCC is robust to imbalance
+        greater_is_better=True,
+        
+        # Reproducibility
+        seed=config.seed,
+        data_seed=config.seed,
+        
+        # Misc
+        remove_unused_columns=False,
+        report_to=config.report_to,
+        
+        # Disable some defaults for cleaner logs
+        disable_tqdm=False,
+    )
+    
+    # Callbacks
+    callbacks = [
+        EarlyStoppingCallback(early_stopping_patience=config.early_stopping)
+    ]
+    
+    if config.use_ema:
+        callbacks.append(EMACallback(decay=config.ema_decay))
+    
+    # Data collator for CutMix/MixUp
+    collator = None
+    if config.mixing_mode != "none":
+        collator = CutMixMixUpCollator(
+            mixing_mode=config.mixing_mode,
+            alpha=0.2,
+            p=0.5,
+        )
+    
+    # preprocess_logits_for_metrics: CRITICAL for correct metrics
+    # - detach() to avoid graph retention
+    # - cpu() to free GPU memory
+    # - Keep full logits (don't argmax) for AUROC/ECE/Brier
+    def preprocess_logits_for_metrics(logits, labels):
+        return logits.detach().cpu()
+    
+    # Build trainer
+    trainer = Trainer(
+        model=model,
+        args=args,
+        train_dataset=train_dataset,
+        eval_dataset=val_dataset,
+        compute_metrics=compute_metrics_fn,
+        compute_loss_func=compute_loss_func,
+        preprocess_logits_for_metrics=preprocess_logits_for_metrics,
+        callbacks=callbacks,
+        data_collator=collator,
+    )
+    
+    return trainer
