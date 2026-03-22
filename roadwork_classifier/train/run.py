@@ -178,7 +178,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
     # === Stage 1: PEFT Training ===
     print("\n=== Stage 1: PEFT Training ===")
     
-    model, _ = build_model(config)  # Fresh model
+    processor, model = build_model(config)  # Fresh model
     model = apply_adapter(model, config)
     freeze_backbone(model)
     
