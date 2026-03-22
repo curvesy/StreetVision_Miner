@@ -371,6 +371,42 @@ Everything enabled on the biggest model:
 Target: 99%+ accuracy on A6000.
 """
 
+# ViT-H+/16 Maximum Push — Higher rank + partial unfreeze + calibration
+EXPERIMENTS["dinov3h_max"] = replace(
+    DINOV3_H16,
+    run_name="dinov3h_max",
+    adapter_method="lora",
+    lora_r=32,
+    lora_alpha=64,
+    loss_type="focal",
+    focal_gamma=3.0,
+    # Stage 2: unfreeze last 4 blocks for fine-grained adaptation
+    epochs_partial=15,
+    unfreeze_last_n=4,
+    lr_partial=5e-6,
+    # Full stack
+    use_calibration=True,
+    calibration_method="domain_aware",
+    use_ema=True,
+    ema_decay=0.9999,
+    soup_strategy="greedy",
+    save_top_k=5,
+    tta_eval="light",
+    tta_infer="auto",
+    # Stronger augmentation
+    label_smoothing=0.05,
+)
+"""Maximum accuracy push on A6000.
+
+Changes from full_stack:
+    - LoRA r=32 (4x more adapter capacity: ~5.2M trainable params)
+    - focal_gamma=3.0 (focus harder on FN/FP)
+    - Stage 2: unfreeze last 4 backbone blocks for 15 extra epochs
+    - Everything else enabled (EMA, soup, calibration, TTA)
+
+Target: 99%+ with threshold at 0.50 (validator-compatible).
+"""
+
 # Minimal (Fast Iteration)
 EXPERIMENTS["dinov3_minimal"] = replace(
     DINOV3_B16,  # Smaller model
