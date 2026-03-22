@@ -147,44 +147,71 @@ def build_dinov3(config: TrainConfig) -> tuple[AutoImageProcessor, DINOv3Classif
     return processor, model
 
 
-def freeze_backbone(model: DINOv3Classifier) -> None:
-    """Freeze backbone parameters (for PEFT stage).
-    
-    Args:
-        model: DINOv3Classifier instance
+def _get_backbone(model):
+    """Get the backbone module, handling PEFT-wrapped models.
+
+    After apply_adapter(), PEFT wraps the model so backbone lives at
+    model.base_model.model.backbone instead of model.backbone.
     """
-    for p in model.backbone.parameters():
+    # Direct access (unwrapped model)
+    if hasattr(model, "backbone"):
+        return model.backbone
+    # PEFT-wrapped: model.base_model.model.backbone
+    if hasattr(model, "base_model"):
+        inner = model.base_model
+        if hasattr(inner, "model") and hasattr(inner.model, "backbone"):
+            return inner.model.backbone
+    raise AttributeError(
+        f"Cannot find backbone. Top-level attrs: "
+        f"{[n for n, _ in model.named_children()]}"
+    )
+
+
+def _get_encoder_layers(backbone):
+    """Find transformer block list from backbone, trying multiple structures."""
+    # DINOv2/v3 HuggingFace: backbone.encoder.layer
+    if hasattr(backbone, "encoder") and hasattr(backbone.encoder, "layer"):
+        return backbone.encoder.layer
+    # timm-style: backbone.blocks
+    if hasattr(backbone, "blocks"):
+        return backbone.blocks
+    # Some models: backbone.layers
+    if hasattr(backbone, "layers"):
+        return backbone.layers
+    raise ValueError(
+        f"Cannot find encoder layers. Backbone children: "
+        f"{[n for n, _ in backbone.named_children()]}"
+    )
+
+
+def freeze_backbone(model) -> None:
+    """Freeze backbone parameters. Handles PEFT-wrapped models."""
+    backbone = _get_backbone(model)
+    for p in backbone.parameters():
         p.requires_grad = False
 
 
-def unfreeze_backbone(model: DINOv3Classifier) -> None:
-    """Unfreeze all backbone parameters.
-    
-    Args:
-        model: DINOv3Classifier instance
-    """
-    for p in model.backbone.parameters():
+def unfreeze_backbone(model) -> None:
+    """Unfreeze all backbone parameters. Handles PEFT-wrapped models."""
+    backbone = _get_backbone(model)
+    for p in backbone.parameters():
         p.requires_grad = True
 
 
-def unfreeze_last_n_blocks(model: DINOv3Classifier, n: int) -> None:
-    """Unfreeze only the last N transformer blocks.
-    
-    Used for Stage 2 partial unfreeze after PEFT training.
-    
-    Args:
-        model: DINOv3Classifier instance
-        n: Number of blocks to unfreeze from the end
-    """
-    # First freeze everything
+def unfreeze_last_n_blocks(model, n: int) -> None:
+    """Unfreeze last N transformer blocks. Handles PEFT-wrapped models."""
+    if n <= 0:
+        return
+
     freeze_backbone(model)
-    
-    # Unfreeze last N blocks
-    # DINOv3 uses encoder.layer structure like standard ViT
-    if hasattr(model.backbone, "encoder") and hasattr(model.backbone.encoder, "layer"):
-        layers = model.backbone.encoder.layer
-        for layer in layers[-n:]:
-            for p in layer.parameters():
-                p.requires_grad = True
-    else:
-        raise ValueError("Model structure not as expected - cannot unfreeze blocks")
+
+    backbone = _get_backbone(model)
+    layers = _get_encoder_layers(backbone)
+    total = len(layers)
+
+    for layer in layers[-n:]:
+        for p in layer.parameters():
+            p.requires_grad = True
+
+    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    print(f"Unfroze last {n}/{total} blocks. Trainable params: {trainable:,}")

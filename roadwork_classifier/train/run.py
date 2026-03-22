@@ -194,7 +194,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
             return
 
     # === Stage 1: PEFT Training (with auto-resume) ===
-    print("\n=== Stage 1: PEFT Training ===")
+    stage1_sentinel = run_dir / "stage1_complete.json"
 
     processor, model = build_model(config)  # Fresh model
     model = apply_adapter(model, config)
@@ -241,63 +241,84 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         except Exception as e:
             print(f"EVA initialization failed (continuing with default): {e}")
     
-    trainer = build_trainer(
-        model, config, ds["train"], ds["val_model"],
-        compute_metrics, stage="peft"
-    )
-    
-    # Auto-resume from latest checkpoint if training was interrupted
-    resume_ckpt = _find_latest_checkpoint(run_dir)
-    if resume_ckpt:
-        print(f"Resuming from {resume_ckpt}")
+    if not stage1_sentinel.exists():
+        print("\n=== Stage 1: PEFT Training ===")
+
+        trainer = build_trainer(
+            model, config, ds["train"], ds["val_model"],
+            compute_metrics, stage="peft"
+        )
+
+        resume_ckpt = _find_latest_checkpoint(run_dir)
+        if resume_ckpt:
+            print(f"Resuming from {resume_ckpt}")
+        else:
+            print("Starting training from scratch...")
+        trainer.train(resume_from_checkpoint=resume_ckpt)
+
+        save_peft_model(model, str(run_dir / "stage1_best"))
+        print(f"Model saved to {run_dir / 'stage1_best'}")
+
+        val_metrics = trainer.evaluate(eval_dataset=ds["val_model"])
+        with open(run_dir / "val_metrics_stage1.json", "w") as f:
+            json.dump(val_metrics, f, indent=2)
+
+        with open(stage1_sentinel, "w") as f:
+            json.dump({"complete": True, "metrics": val_metrics}, f, indent=2)
+
+        print(
+            f"Stage 1 complete: "
+            f"val_bal_acc={val_metrics.get('eval_balanced_accuracy', 'N/A'):.4f}, "
+            f"val_mcc={val_metrics.get('eval_mcc', 'N/A'):.4f}"
+        )
     else:
-        print("Starting training from scratch...")
-    trainer.train(resume_from_checkpoint=resume_ckpt)
-    
-    # Save best model
-    save_peft_model(model, str(run_dir / "stage1_best"))
-    print(f"Model saved to {run_dir / 'stage1_best'}")
-    
-    # Stage 1 evaluation
-    val_metrics = trainer.evaluate(eval_dataset=ds["val_model"])
-    with open(run_dir / "val_metrics_stage1.json", "w") as f:
-        json.dump(val_metrics, f, indent=2)
-    
-    print(
-        f"Stage 1 complete: "
-        f"val_bal_acc={val_metrics.get('eval_balanced_accuracy', 'N/A'):.4f}, "
-        f"val_mcc={val_metrics.get('eval_mcc', 'N/A'):.4f}"
-    )
-    
+        print("Stage 1 already complete — loading saved model.")
+        model = load_peft_model(model, str(run_dir / "stage1_best"))
+
     # === Stage 2: Partial Unfreeze (optional) ===
-    if config.epochs_partial > 0 and config.unfreeze_last_n > 0:
+    stage2_sentinel = run_dir / "stage2_complete.json"
+
+    if config.epochs_partial > 0 and config.unfreeze_last_n > 0 and not stage2_sentinel.exists():
         print(f"\n=== Stage 2: Partial Unfreeze (last {config.unfreeze_last_n} blocks) ===")
-        
+
         unfreeze_last_n_blocks(model, config.unfreeze_last_n)
-        
-        # Lower LR for partial unfreeze
+
         partial_config = dataclasses.replace(
             config,
             epochs_peft=config.epochs_partial,
             run_name=f"{config.run_name}_partial",
         )
-        
+
+        partial_dir = Path(config.output_root) / f"{config.run_name}_partial"
+        partial_dir.mkdir(parents=True, exist_ok=True)
+
         trainer = build_trainer(
             model, partial_config, ds["train"], ds["val_model"],
             compute_metrics, stage="partial"
         )
-        
-        trainer.train()
+
+        resume_ckpt = _find_latest_checkpoint(partial_dir)
+        if resume_ckpt:
+            print(f"Resuming Stage 2 from {resume_ckpt}")
+        trainer.train(resume_from_checkpoint=resume_ckpt)
+
         save_peft_model(model, str(run_dir / "stage2_partial"))
-        
+
         val_metrics = trainer.evaluate(eval_dataset=ds["val_model"])
         with open(run_dir / "val_metrics_stage2.json", "w") as f:
             json.dump(val_metrics, f, indent=2)
-        
+
+        with open(stage2_sentinel, "w") as f:
+            json.dump({"complete": True, "metrics": val_metrics}, f, indent=2)
+
         print(
             f"Stage 2 complete: "
             f"val_bal_acc={val_metrics.get('eval_balanced_accuracy', 'N/A'):.4f}"
         )
+
+    elif config.epochs_partial > 0 and stage2_sentinel.exists():
+        print("Stage 2 already complete — loading saved model.")
+        model = load_peft_model(model, str(run_dir / "stage2_partial"))
     
     # === Calibration (on val_calib, NOT val_model) ===
     calibrator = None
