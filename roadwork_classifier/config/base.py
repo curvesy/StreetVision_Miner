@@ -600,9 +600,11 @@ class TrainConfig:
     )
     
     compile_mode: str = field(
-        default="reduce-overhead",
+        default="default",
         metadata={
-            "doc": "torch.compile mode. 'reduce-overhead' best for ViT.",
+            "doc": "torch.compile mode. 'default' is correct for training with "
+                   "EMA/PEFT (reduce-overhead uses CUDAGraphs which crash on "
+                   "in-place param writes). 'max-autotune' for inference only.",
             "choices": ["default", "reduce-overhead", "max-autotune"]
         }
     )

@@ -52,7 +52,7 @@ class DINOv3Classifier(nn.Module):
         # Load backbone with bfloat16 for memory efficiency
         self.backbone = AutoModel.from_pretrained(
             config.model_name,
-            torch_dtype=torch.bfloat16,
+            dtype=torch.bfloat16,
         )
         
         # Read register count from loaded config (not hardcoded)

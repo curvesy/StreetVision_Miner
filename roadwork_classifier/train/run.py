@@ -91,93 +91,111 @@ def _check_smoke_passed(metrics: dict, config: TrainConfig, model) -> bool:
     return True
 
 
+def _find_latest_checkpoint(run_dir: Path) -> str | None:
+    """Find the latest checkpoint-N directory for resume."""
+    ckpts = sorted(
+        run_dir.glob("checkpoint-*"),
+        key=lambda p: int(p.name.split("-")[1])
+    )
+    return str(ckpts[-1]) if ckpts else None
+
+
 def train(config: TrainConfig, smoke_test_only: bool = False):
-    """Run full training pipeline.
-    
-    Args:
-        config: Training configuration
-        smoke_test_only: If True, exit after smoke test
+    """Run full training pipeline with resume support.
+
+    Automatically resumes from the latest checkpoint if training was
+    interrupted. Smoke test is skipped if it already passed (sentinel file).
     """
     run_dir = Path(config.output_root) / config.run_name
     run_dir.mkdir(parents=True, exist_ok=True)
-    
+
     # Save resolved config
     with open(run_dir / "config_resolved.json", "w") as f:
         json.dump(dataclasses.asdict(config), f, indent=2)
-    
+
     _save_versions(run_dir)
-    
+
     print(f"=== Run: {config.run_name} ===")
     print(f"Output directory: {run_dir}")
-    
+
     # === Load data ===
     print("Loading dataset...")
     ds = load_natix(config)
-    
+
     print(f"Dataset splits: " + str({
         'train': len(ds['train']),
         'val_model': len(ds['val_model']),
         'val_calib': len(ds['val_calib']),
         'test': len(ds['test']),
     }))
-    
+
     # === Build model ===
     print("Building model...")
     processor, model = build_model(config)
-    
+
     # === Build transforms ===
     size = config.image_size
     train_tf = build_train_transform(
         processor.image_mean, processor.image_std, size, config
     )
     eval_tf = build_eval_transform(processor.image_mean, processor.image_std, size)
-    
+
     # Apply transforms
     ds["train"] = ds["train"].with_transform(make_transform_fn(train_tf, "train"))
     ds["val_model"] = ds["val_model"].with_transform(make_transform_fn(eval_tf, "val"))
     ds["val_calib"] = ds["val_calib"].with_transform(make_transform_fn(eval_tf, "val"))
     ds["test"] = ds["test"].with_transform(make_transform_fn(eval_tf, "test"))
-    
-    # === Stage 0: Smoke Test ===
-    if config.epochs_smoke > 0:
+
+    # === Stage 0: Smoke Test (skip if already passed) ===
+    smoke_sentinel = run_dir / "smoke_passed.json"
+
+    if config.epochs_smoke > 0 and not smoke_sentinel.exists():
         print("\n=== Stage 0: Smoke Test ===")
-        
+
         smoke_model = apply_adapter(model, config) if config.adapter_method != "none" else model
         freeze_backbone(smoke_model)
-        
+
         smoke_config = dataclasses.replace(
             config,
             epochs_peft=config.epochs_smoke,
-            torch_compile=False,  # Disable compile for smoke
+            torch_compile=False,
             run_name=f"{config.run_name}_smoke",
         )
-        
+
         trainer = build_trainer(
             smoke_model, smoke_config, ds["train"], ds["val_model"],
             compute_metrics, stage="smoke"
         )
         trainer.train()
-        
+
         smoke_metrics = trainer.evaluate(eval_dataset=ds["val_model"])
-        
+
         if not _check_smoke_passed(smoke_metrics, config, smoke_model):
             raise RuntimeError("Smoke test failed - aborting")
-        
+
+        # Write sentinel so we never re-run smoke
+        with open(smoke_sentinel, "w") as f:
+            json.dump({"passed": True, "metrics": smoke_metrics}, f, indent=2)
+
         print("Smoke test passed!")
-        
+
         if smoke_test_only:
-            print("Smoke test only mode - exiting")
             return
-        
-        # Clean up smoke test artifacts
+
+        # Clean up smoke artifacts
         import shutil
         smoke_dir = run_dir.parent / f"{config.run_name}_smoke"
         if smoke_dir.exists():
             shutil.rmtree(smoke_dir)
-    
-    # === Stage 1: PEFT Training ===
+
+    elif config.epochs_smoke > 0 and smoke_sentinel.exists():
+        print("Smoke test already passed — skipping.")
+        if smoke_test_only:
+            return
+
+    # === Stage 1: PEFT Training (with auto-resume) ===
     print("\n=== Stage 1: PEFT Training ===")
-    
+
     processor, model = build_model(config)  # Fresh model
     model = apply_adapter(model, config)
     freeze_backbone(model)
@@ -228,8 +246,13 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         compute_metrics, stage="peft"
     )
     
-    print("Starting training...")
-    trainer.train()
+    # Auto-resume from latest checkpoint if training was interrupted
+    resume_ckpt = _find_latest_checkpoint(run_dir)
+    if resume_ckpt:
+        print(f"Resuming from {resume_ckpt}")
+    else:
+        print("Starting training from scratch...")
+    trainer.train(resume_from_checkpoint=resume_ckpt)
     
     # Save best model
     save_peft_model(model, str(run_dir / "stage1_best"))
