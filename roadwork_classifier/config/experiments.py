@@ -407,15 +407,15 @@ Changes from full_stack:
 Target: 99%+ with threshold at 0.50 (validator-compatible).
 """
 
-# ViT-H+/16 at native 518px resolution — the real push
-EXPERIMENTS["dinov3h_518"] = replace(
+# ViT-H+/16 at native 518px — full attention LoRA + Stage 2
+EXPERIMENTS["dinov3h_pro"] = replace(
     DINOV3_H16,
-    run_name="dinov3h_518",
+    run_name="dinov3h_pro",
     image_size=518,
     adapter_method="lora",
     lora_r=16,
     lora_alpha=32,
-    target_modules="all-linear",
+    target_modules="auto",
     loss_type="focal",
     focal_gamma=2.0,
     batch_size=4,

@@ -179,7 +179,10 @@ def _get_backbone(model):
 
 def _get_encoder_layers(backbone):
     """Find transformer block list from backbone, trying multiple structures."""
-    # DINOv2/v3 HuggingFace: backbone.encoder.layer
+    # DINOv3 HuggingFace (v5.3+): backbone.layer directly
+    if hasattr(backbone, "layer") and not hasattr(backbone, "encoder"):
+        return backbone.layer
+    # DINOv2 HuggingFace: backbone.encoder.layer
     if hasattr(backbone, "encoder") and hasattr(backbone.encoder, "layer"):
         return backbone.encoder.layer
     # timm-style: backbone.blocks

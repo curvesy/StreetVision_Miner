@@ -36,9 +36,10 @@ except ImportError:
 
 # Runtime target module resolution — eliminates hardcoded assumptions
 PREFERRED_TARGET_CANDIDATES = [
-    ["q_proj", "v_proj"],          # DINOv3 ViT (transformers v5.3.0)
-    ["query", "value"],            # DINOv2 / classic ViT
-    ["query", "key", "value"],     # Broader classic ViT variant
+    ["q_proj", "k_proj", "v_proj", "o_proj"],  # DINOv3 full attention (best for classification)
+    ["q_proj", "v_proj"],                       # DINOv3 minimal
+    ["query", "value"],                         # DINOv2 / classic ViT
+    ["query", "key", "value"],                  # Broader classic ViT variant
 ]
 
 
