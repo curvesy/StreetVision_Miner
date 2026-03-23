@@ -91,6 +91,20 @@ def _check_smoke_passed(metrics: dict, config: TrainConfig, model) -> bool:
     return True
 
 
+def _save_full_model(model, path: Path) -> None:
+    """Save full model state (backbone + classifier) after merge."""
+    path.mkdir(parents=True, exist_ok=True)
+    torch.save(model.state_dict(), path / "full_model.pt")
+    print(f"Saved full model to {path}")
+
+
+def _load_full_model(model, path: Path) -> None:
+    """Load full model state (backbone + classifier)."""
+    state = torch.load(path / "full_model.pt", weights_only=True)
+    model.load_state_dict(state)
+    print(f"Loaded full model from {path}")
+
+
 def _find_latest_checkpoint(run_dir: Path) -> str | None:
     """Find the latest checkpoint-N directory for resume."""
     ckpts = sorted(
@@ -196,53 +210,51 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
     # === Stage 1: PEFT Training (with auto-resume) ===
     stage1_sentinel = run_dir / "stage1_complete.json"
 
-    processor, model = build_model(config)  # Fresh model
-    model = apply_adapter(model, config)
-    freeze_backbone(model)
-    
-    # EVA LoRA: Data-driven SVD initialization
-    if config.adapter_method == "lora" and getattr(config, "init_lora_weights", None) == "eva":
-        try:
-            from peft import initialize_lora_eva_weights
-            from peft import EvaConfig
-            
-            print("Initializing EVA LoRA weights...")
-            
-            # Vision-specific prepare functions
-            def vision_prepare_model_inputs_fn(model_input, peft_config):
-                return None  # No mask needed for images
-            
-            def vision_prepare_layer_inputs_fn(layer_input, model_input, layer_name):
-                x = layer_input[0]  # (B, N, D)
-                return x.reshape(-1, x.shape[-1])  # (B*N, D)
-            
-            # Small dataloader for EVA init
-            eva_loader = DataLoader(
-                ds["train"],
-                batch_size=config.batch_size,
-                shuffle=True,
-                num_workers=0,
-            )
-            
-            initialize_lora_eva_weights(
-                model.backbone,
-                dataloader=eva_loader,
-                prepare_model_inputs_fn=vision_prepare_model_inputs_fn,
-                prepare_layer_inputs_fn=vision_prepare_layer_inputs_fn,
-                eva_config=EvaConfig(
-                    rho=2.0,
-                    whiten=True,
-                    adjust_scaling_factors=True,
-                    use_label_mask=False,  # Required for vision
-                ),
-            )
-            print("EVA initialization complete")
-            
-        except Exception as e:
-            print(f"EVA initialization failed (continuing with default): {e}")
-    
     if not stage1_sentinel.exists():
         print("\n=== Stage 1: PEFT Training ===")
+
+        processor, model = build_model(config)  # Fresh model
+        model = apply_adapter(model, config)
+        freeze_backbone(model)
+
+        # EVA LoRA: Data-driven SVD initialization
+        if config.adapter_method == "lora" and getattr(config, "init_lora_weights", None) == "eva":
+            try:
+                from peft import initialize_lora_eva_weights
+                from peft import EvaConfig
+
+                print("Initializing EVA LoRA weights...")
+
+                def vision_prepare_model_inputs_fn(model_input, peft_config):
+                    return None
+
+                def vision_prepare_layer_inputs_fn(layer_input, model_input, layer_name):
+                    x = layer_input[0]
+                    return x.reshape(-1, x.shape[-1])
+
+                eva_loader = DataLoader(
+                    ds["train"],
+                    batch_size=config.batch_size,
+                    shuffle=True,
+                    num_workers=0,
+                )
+
+                initialize_lora_eva_weights(
+                    model.backbone,
+                    dataloader=eva_loader,
+                    prepare_model_inputs_fn=vision_prepare_model_inputs_fn,
+                    prepare_layer_inputs_fn=vision_prepare_layer_inputs_fn,
+                    eva_config=EvaConfig(
+                        rho=2.0,
+                        whiten=True,
+                        adjust_scaling_factors=True,
+                        use_label_mask=False,
+                    ),
+                )
+                print("EVA initialization complete")
+
+            except Exception as e:
+                print(f"EVA initialization failed (continuing with default): {e}")
 
         trainer = build_trainer(
             model, config, ds["train"], ds["val_model"],
@@ -272,8 +284,12 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
             f"val_mcc={val_metrics.get('eval_mcc', 'N/A'):.4f}"
         )
     else:
+        # Stage 1 done — load fresh model (no apply_adapter to avoid double wrap)
         print("Stage 1 already complete — loading saved model.")
-        model = load_peft_model(model, str(run_dir / "stage1_best"))
+        processor, model = build_model(config)
+        need_stage2 = (config.epochs_partial > 0 and config.unfreeze_last_n > 0)
+        # Keep PEFT wrapper if Stage 2 needs to train; merge otherwise
+        model = load_peft_model(model, str(run_dir / "stage1_best"), merge=not need_stage2)
 
     # === Stage 2: Partial Unfreeze (optional) ===
     stage2_sentinel = run_dir / "stage2_complete.json"
@@ -302,7 +318,9 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
             print(f"Resuming Stage 2 from {resume_ckpt}")
         trainer.train(resume_from_checkpoint=resume_ckpt)
 
-        save_peft_model(model, str(run_dir / "stage2_partial"))
+        # Merge adapters after Stage 2 training, then save full state
+        model.backbone = model.backbone.merge_and_unload()
+        _save_full_model(model, run_dir / "stage2_partial")
 
         val_metrics = trainer.evaluate(eval_dataset=ds["val_model"])
         with open(run_dir / "val_metrics_stage2.json", "w") as f:
@@ -318,7 +336,8 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
 
     elif config.epochs_partial > 0 and stage2_sentinel.exists():
         print("Stage 2 already complete — loading saved model.")
-        model = load_peft_model(model, str(run_dir / "stage2_partial"))
+        processor, model = build_model(config)
+        _load_full_model(model, run_dir / "stage2_partial")
     
     # === Calibration (on val_calib, NOT val_model) ===
     calibrator = None

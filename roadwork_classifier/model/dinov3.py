@@ -148,23 +148,33 @@ def build_dinov3(config: TrainConfig) -> tuple[AutoImageProcessor, DINOv3Classif
 
 
 def _get_backbone(model):
-    """Get the backbone module, handling PEFT-wrapped models.
+    """Get the raw backbone module, unwrapping any PEFT layers.
 
-    After apply_adapter(), PEFT wraps the model so backbone lives at
-    model.base_model.model.backbone instead of model.backbone.
+    Handles three cases:
+      1. model.backbone is the raw backbone (no PEFT)
+      2. model.backbone is a PeftModel wrapping the backbone
+      3. The whole model is PEFT-wrapped: model.base_model.model.backbone
     """
-    # Direct access (unwrapped model)
+    backbone = None
+
     if hasattr(model, "backbone"):
-        return model.backbone
-    # PEFT-wrapped: model.base_model.model.backbone
-    if hasattr(model, "base_model"):
+        backbone = model.backbone
+    elif hasattr(model, "base_model"):
         inner = model.base_model
         if hasattr(inner, "model") and hasattr(inner.model, "backbone"):
-            return inner.model.backbone
-    raise AttributeError(
-        f"Cannot find backbone. Top-level attrs: "
-        f"{[n for n, _ in model.named_children()]}"
-    )
+            backbone = inner.model.backbone
+
+    if backbone is None:
+        raise AttributeError(
+            f"Cannot find backbone. Top-level attrs: "
+            f"{[n for n, _ in model.named_children()]}"
+        )
+
+    # Unwrap PeftModel → get underlying model
+    if hasattr(backbone, "base_model") and hasattr(backbone.base_model, "model"):
+        return backbone.base_model.model
+
+    return backbone
 
 
 def _get_encoder_layers(backbone):
