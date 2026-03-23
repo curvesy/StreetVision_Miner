@@ -104,6 +104,58 @@ def find_errors(run_dir: str, threshold: float = 0.5):
     print(f"\nFull error list saved to {out_path}")
     print("Inspect these samples — low-confidence errors are likely mislabeled.")
 
+    # === Cleanlab Confident Learning ===
+    try:
+        from cleanlab.filter import find_label_issues
+        from cleanlab.rank import get_label_quality_scores
+
+        # Collect all predictions for cleanlab
+        all_labels = []
+        all_probs_pos = []
+        for i in range(len(split)):
+            sample = split[i]
+            img = sample["image"].convert("RGB")
+            img_array = np.array(img)
+            augmented = eval_tf(image=img_array)
+            pixel_values = augmented["image"].unsqueeze(0).to(device)
+
+            with torch.no_grad():
+                outputs = model(pixel_values=pixel_values)
+                probs = torch.softmax(outputs.logits, dim=-1)
+                all_probs_pos.append(probs[0, 1].item())
+            all_labels.append(sample["label"])
+
+        all_labels_np = np.array(all_labels)
+        pred_probs = np.stack([1 - np.array(all_probs_pos), np.array(all_probs_pos)], axis=1)
+
+        issue_indices = find_label_issues(
+            labels=all_labels_np,
+            pred_probs=pred_probs,
+            return_indices_ranked_by="self_confidence",
+        )
+        quality_scores = get_label_quality_scores(
+            labels=all_labels_np,
+            pred_probs=pred_probs,
+        )
+
+        cleanlab_results = {
+            "num_issues": int(len(issue_indices)),
+            "mislabel_rate": f"{100 * len(issue_indices) / len(all_labels):.1f}%",
+            "issue_indices": issue_indices.tolist(),
+            "lowest_quality_indices": np.argsort(quality_scores)[:20].tolist(),
+        }
+
+        cl_path = run_dir / "cleanlab_issues.json"
+        with open(cl_path, "w") as f:
+            json.dump(cleanlab_results, f, indent=2)
+
+        print(f"\nCleanlab: {len(issue_indices)} label issues "
+              f"({100 * len(issue_indices) / len(all_labels):.1f}% mislabel rate)")
+        print(f"Saved to {cl_path}")
+
+    except ImportError:
+        print("\ncleanlab not installed — run: pip install cleanlab>=2.7.0")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

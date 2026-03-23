@@ -214,8 +214,10 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         print("\n=== Stage 1: PEFT Training ===")
 
         processor, model = build_model(config)  # Fresh model
-        model = apply_adapter(model, config)
-        freeze_backbone(model)
+        if config.adapter_method != "none":
+            model = apply_adapter(model, config)
+            freeze_backbone(model)
+        # else: full fine-tune — backbone stays unfrozen, all params train
 
         # EVA LoRA: Data-driven SVD initialization
         if config.adapter_method == "lora" and getattr(config, "init_lora_weights", None) == "eva":
@@ -287,15 +289,16 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         # Stage 1 done — load fresh model (no apply_adapter to avoid double wrap)
         print("Stage 1 already complete — loading saved model.")
         processor, model = build_model(config)
-        need_stage2 = (config.epochs_partial > 0 and config.unfreeze_last_n > 0)
+        need_stage2 = (config.epochs_partial > 0 and config.unfreeze_last_n != 0)
         # Keep PEFT wrapper if Stage 2 needs to train; merge otherwise
         model = load_peft_model(model, str(run_dir / "stage1_best"), merge=not need_stage2)
 
     # === Stage 2: Partial Unfreeze (optional) ===
     stage2_sentinel = run_dir / "stage2_complete.json"
 
-    if config.epochs_partial > 0 and config.unfreeze_last_n > 0 and not stage2_sentinel.exists():
-        print(f"\n=== Stage 2: Partial Unfreeze (last {config.unfreeze_last_n} blocks) ===")
+    if config.epochs_partial > 0 and config.unfreeze_last_n != 0 and not stage2_sentinel.exists():
+        n_desc = "ALL" if config.unfreeze_last_n < 0 else f"last {config.unfreeze_last_n}"
+        print(f"\n=== Stage 2: Unfreeze {n_desc} blocks ===")
 
         unfreeze_last_n_blocks(model, config.unfreeze_last_n)
 
@@ -381,7 +384,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         print(f"Calibration complete. Best threshold: {best_threshold:.3f}")
     
     # === Model Soup (only for Stage 1-only runs with PEFT checkpoints) ===
-    ran_stage2 = config.epochs_partial > 0 and config.unfreeze_last_n > 0
+    ran_stage2 = config.epochs_partial > 0 and config.unfreeze_last_n != 0
     if config.soup_strategy != "none" and not ran_stage2:
         print(f"\n=== Model Soup ({config.soup_strategy}) ===")
 
@@ -406,7 +409,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
                         m.eval()
                         m.to(device)
                         evaluator = Evaluator(m, processor, config)
-                        logits, labels, _ = evaluator.collect_logits(ds["val_model"])
+                        logits, labels, _ = evaluator.collect_logits(ds["val_calib"])
                         probs = _softmax(logits)[:, 1]
                         from sklearn.metrics import matthews_corrcoef
                         best_mcc = 0.0
@@ -498,12 +501,19 @@ def evaluate_run(run_dir: str, split: str = "test"):
     # Load model
     processor, model = build_model(config)
     
-    # Load weights
-    model_dir = run_dir / "stage1_best"
-    if (run_dir / "soup").exists():
-        model_dir = run_dir / "soup"
-    
-    model = load_peft_model(model, str(model_dir))
+    # Load best available checkpoint — Stage2 > Soup > Stage1
+    stage2_path = run_dir / "stage2_partial" / "full_model.pt"
+    if stage2_path.exists():
+        print(f"Loading Stage 2 merged model from {stage2_path}")
+        _load_full_model(model, run_dir / "stage2_partial")
+    elif (run_dir / "soup").exists():
+        print(f"Loading soup model")
+        model = load_peft_model(model, str(run_dir / "soup"))
+    elif (run_dir / "stage1_best").exists():
+        print(f"Loading Stage 1 model")
+        model = load_peft_model(model, str(run_dir / "stage1_best"))
+    else:
+        raise FileNotFoundError(f"No saved model found in {run_dir}")
     
     # Load data
     ds = load_natix(config)

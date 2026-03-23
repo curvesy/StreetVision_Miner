@@ -212,13 +212,20 @@ def unfreeze_backbone(model) -> None:
 
 
 def unfreeze_last_n_blocks(model, n: int) -> None:
-    """Unfreeze last N transformer blocks. Handles PEFT-wrapped models."""
-    if n <= 0:
+    """Unfreeze last N transformer blocks. n=-1 = ALL blocks (full fine-tune)."""
+    if n == 0:
         return
 
     freeze_backbone(model)
-
     backbone = _get_backbone(model)
+
+    if n < 0:  # -1 = unfreeze ALL backbone parameters
+        for p in backbone.parameters():
+            p.requires_grad = True
+        trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        print(f"Unfroze ALL backbone blocks. Trainable params: {trainable:,}")
+        return
+
     layers = _get_encoder_layers(backbone)
     total = len(layers)
 

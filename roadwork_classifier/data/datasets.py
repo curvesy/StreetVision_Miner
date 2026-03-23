@@ -52,8 +52,12 @@ def load_natix_dataset(config: TrainConfig) -> DatasetDict:
         >>> ds = load_natix_dataset(config)
         >>> print(f"Train: {len(ds['train'])}, Test: {len(ds['test'])}")
     """
-    # Load base dataset from HuggingFace
-    ds = load_dataset(config.hf_dataset)
+    # Load dataset — local imagefolder or HuggingFace Hub
+    if getattr(config, "local_data_dir", None):
+        print(f"Loading local dataset from {config.local_data_dir}")
+        ds = load_dataset("imagefolder", data_dir=str(config.local_data_dir))
+    else:
+        ds = load_dataset(config.hf_dataset)
 
     # Create stratified splits using sklearn + .select() (no .map() = no pyarrow overflow)
     if "val_model" in ds and "val_calib" in ds and "test" in ds:

@@ -264,7 +264,16 @@ class TrainConfig:
             "doc": "Path to ZOD dataset directory (imagefolder format)."
         }
     )
-    
+
+    local_data_dir: str | None = field(
+        default=None,
+        metadata={
+            "doc": "Local imagefolder dataset path (e.g. 'clean_dataset'). "
+                   "If set, used INSTEAD of hf_dataset. Must have class "
+                   "subdirectories or train/test splits."
+        }
+    )
+
     val_model_split: float = field(
         default=0.10,
         metadata={
@@ -337,8 +346,8 @@ class TrainConfig:
         default=4,
         metadata={
             "doc": "Number of transformer blocks to unfreeze in Stage 2. "
-                   "Only used if epochs_partial > 0.",
-            "valid_range": (0, 48)
+                   "-1 = ALL blocks (full fine-tune). 0 = skip Stage 2.",
+            "valid_range": (-1, 48)
         }
     )
     
