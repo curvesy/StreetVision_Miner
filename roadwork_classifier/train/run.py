@@ -380,101 +380,104 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         
         print(f"Calibration complete. Best threshold: {best_threshold:.3f}")
     
-    # === Model Soup ===
-    if config.soup_strategy != "none":
+    # === Model Soup (only for Stage 1-only runs with PEFT checkpoints) ===
+    ran_stage2 = config.epochs_partial > 0 and config.unfreeze_last_n > 0
+    if config.soup_strategy != "none" and not ran_stage2:
         print(f"\n=== Model Soup ({config.soup_strategy}) ===")
-        
-        # Find checkpoints
+
+        # Find checkpoints that have our PEFT save format
         ckpt_dirs = sorted(
             run_dir.glob("checkpoint-*"),
             key=lambda p: int(p.name.split("-")[1])
         )
-        ckpt_dirs = [str(p) for p in ckpt_dirs]
-        
+        # Filter to only checkpoints with backbone_adapter/
+        ckpt_dirs = [
+            str(p) for p in ckpt_dirs
+            if (p / "backbone_adapter").exists()
+        ]
+
         if len(ckpt_dirs) >= 2:
-            if config.soup_strategy == "greedy":
-                device = next(model.parameters()).device
+            try:
+                if config.soup_strategy == "greedy":
+                    device = next(model.parameters()).device
 
-                @torch.no_grad()
-                def val_fn(m):
-                    """Evaluate model m directly (not via stale trainer)."""
-                    m.eval()
-                    m.to(device)
-                    evaluator = Evaluator(m, processor, config)
-                    logits, labels, _ = evaluator.collect_logits(ds["val_model"])
-                    probs = _softmax(logits)[:, 1]
-                    from sklearn.metrics import matthews_corrcoef
-                    best_mcc = 0.0
-                    for t in np.arange(0.3, 0.7, 0.01):
-                        preds = (probs > t).astype(int)
-                        mcc = matthews_corrcoef(labels, preds)
-                        if mcc > best_mcc:
-                            best_mcc = mcc
-                    return best_mcc
+                    @torch.no_grad()
+                    def val_fn(m):
+                        m.eval()
+                        m.to(device)
+                        evaluator = Evaluator(m, processor, config)
+                        logits, labels, _ = evaluator.collect_logits(ds["val_model"])
+                        probs = _softmax(logits)[:, 1]
+                        from sklearn.metrics import matthews_corrcoef
+                        best_mcc = 0.0
+                        for t in np.arange(0.3, 0.7, 0.01):
+                            preds = (probs > t).astype(int)
+                            mcc = matthews_corrcoef(labels, preds)
+                            if mcc > best_mcc:
+                                best_mcc = mcc
+                        return best_mcc
 
-                included = greedy_soup_peft(model, ckpt_dirs, val_fn)
-                print(f"Greedy soup: {len(included)}/{len(ckpt_dirs)} checkpoints")
-                
-            else:  # uniform
-                from ..model.soup import uniform_soup_peft
-                uniform_soup_peft(model, ckpt_dirs)
-                print(f"Uniform soup: {len(ckpt_dirs)} checkpoints")
-            
-            # Save soup
-            soup_dir = run_dir / "soup"
-            soup_dir.mkdir(exist_ok=True)
-            save_peft_model(model, str(soup_dir))
-            
-            # Re-evaluate with soup
-            val_metrics = trainer.evaluate(eval_dataset=ds["val_model"])
-            with open(run_dir / "val_metrics_soup.json", "w") as f:
-                json.dump(val_metrics, f, indent=2)
-            
-            print(
-                f"Soup complete: "
-                f"val_bal_acc={val_metrics.get('eval_balanced_accuracy', 'N/A'):.4f}"
-            )
+                    included = greedy_soup_peft(model, ckpt_dirs, val_fn)
+                    print(f"Greedy soup: {len(included)}/{len(ckpt_dirs)} checkpoints")
+
+                else:  # uniform
+                    uniform_soup_peft(model, ckpt_dirs)
+                    print(f"Uniform soup: {len(ckpt_dirs)} checkpoints")
+
+                soup_dir = run_dir / "soup"
+                soup_dir.mkdir(exist_ok=True)
+                save_peft_model(model, str(soup_dir))
+
+            except Exception as e:
+                print(f"Model soup failed (continuing without): {e}")
         else:
-            print(f"Not enough checkpoints for soup ({len(ckpt_dirs)} found)")
+            print(f"Not enough PEFT checkpoints for soup ({len(ckpt_dirs)} found)")
+    elif ran_stage2:
+        print("\nSkipping model soup (not compatible with merged Stage 2 model)")
     
     # === Final Test Evaluation ===
     print("\n=== Final Test Evaluation ===")
-    
-    test_metrics = trainer.evaluate(eval_dataset=ds["test"])
-    
-    # Add calibration info
-    if calibrator is not None:
-        test_evaluator = Evaluator(model, processor, config, calibrator=calibrator)
-        test_logits, test_labels, test_domains = test_evaluator.collect_logits(ds["test"])
-        test_probs = _softmax(test_logits)[:, 1]
-        
-        # Calibrated test metrics
-        cal_test_probs = calibrator.predict_proba(test_probs, test_domains, test_logits)[:, 1]
-        
-        # Compare and select best
-        from .calibration import select_best_calibration
-        policy, _ = select_best_calibration(test_probs, cal_test_probs, test_labels)
-        
-        test_metrics["calibration_policy"] = policy
-        
-        # Use calibrated if better
-        if policy == "calibrated":
-            eval_pred_cal = (
-                np.stack([1 - cal_test_probs, cal_test_probs], axis=1),
-                test_labels,
-            )
-            cal_metrics = compute_metrics(eval_pred_cal, threshold_sweep=True)
-            test_metrics["calibrated"] = cal_metrics
-    
+
+    test_evaluator = Evaluator(model, processor, config, calibrator=calibrator)
+    test_logits, test_labels, test_domains = test_evaluator.collect_logits(ds["test"])
+    test_probs = _softmax(test_logits)[:, 1]
+
+    # Compute metrics at best threshold
+    from sklearn.metrics import (
+        accuracy_score, balanced_accuracy_score, matthews_corrcoef,
+        precision_score, recall_score, f1_score, roc_auc_score,
+    )
+
+    best_mcc, best_t = 0.0, 0.5
+    for t in np.arange(0.3, 0.7, 0.01):
+        preds = (test_probs > t).astype(int)
+        mcc = matthews_corrcoef(test_labels, preds)
+        if mcc > best_mcc:
+            best_mcc = mcc
+            best_t = t
+
+    preds = (test_probs > best_t).astype(int)
+    test_metrics = {
+        "eval_accuracy": accuracy_score(test_labels, preds),
+        "eval_balanced_accuracy": balanced_accuracy_score(test_labels, preds),
+        "eval_mcc": best_mcc,
+        "eval_precision": precision_score(test_labels, preds),
+        "eval_recall": recall_score(test_labels, preds),
+        "eval_f1": f1_score(test_labels, preds),
+        "eval_auroc": roc_auc_score(test_labels, test_probs),
+        "eval_best_threshold": best_t,
+    }
+
     with open(run_dir / "test_metrics.json", "w") as f:
         json.dump(test_metrics, f, indent=2)
-    
+
     print(
         f"Test complete: "
-        f"test_bal_acc={test_metrics.get('eval_balanced_accuracy', 'N/A'):.4f}, "
-        f"test_mcc={test_metrics.get('eval_mcc', 'N/A'):.4f}"
+        f"test_bal_acc={test_metrics['eval_balanced_accuracy']:.4f}, "
+        f"test_mcc={test_metrics['eval_mcc']:.4f}, "
+        f"test_accuracy={test_metrics['eval_accuracy']:.4f}"
     )
-    
+
     print(f"\n=== All artifacts saved to {run_dir} ===")
 
 

@@ -159,7 +159,7 @@ def build_eval_transform(
     from albumentations.pytorch import ToTensorV2
     
     return A.Compose([
-        A.Resize(height=size, width=size),
+        A.SmallestMaxSize(max_size=size),
         A.CenterCrop(height=size, width=size),
         A.Normalize(mean=image_mean, std=image_std),
         ToTensorV2(),

@@ -437,6 +437,35 @@ EXPERIMENTS["dinov3h_pro"] = replace(
     label_smoothing=0.05,
 )
 
+# ViT-H+/16 v2 — evidence-based fixes for the 91% ceiling
+EXPERIMENTS["dinov3h_v2"] = replace(
+    DINOV3_H16,
+    run_name="dinov3h_v2",
+    adapter_method="lora",
+    lora_r=16,
+    lora_alpha=32,
+    target_modules="auto",
+    pooling="cls_mean",
+    head_dropout=0.3,
+    loss_type="focal",
+    focal_gamma=2.0,
+    lr_peft=1e-4,
+    batch_size=16,
+    grad_accum=2,
+    warmup_ratio=0.1,
+    epochs_peft=50,
+    epochs_partial=0,
+    use_calibration=True,
+    calibration_method="domain_aware",
+    use_ema=True,
+    ema_decay=0.9999,
+    soup_strategy="none",
+    tta_eval="light",
+    tta_infer="auto",
+    label_smoothing=0.03,
+    mixing_mode="cutmix",
+)
+
 # Minimal (Fast Iteration)
 EXPERIMENTS["dinov3_minimal"] = replace(
     DINOV3_B16,  # Smaller model
