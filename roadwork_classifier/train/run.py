@@ -303,6 +303,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
             config,
             epochs_peft=config.epochs_partial,
             run_name=f"{config.run_name}_partial",
+            torch_compile=False,  # compile crashes with unfrozen blocks + flash_attention
         )
 
         partial_dir = Path(config.output_root) / f"{config.run_name}_partial"

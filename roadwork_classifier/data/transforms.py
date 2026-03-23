@@ -75,11 +75,12 @@ def build_train_transform(
     transforms = []
     
     # 1. Size normalization with random crop
-    # scale=(0.5, 1.0) is standard for scene classification
+    # Adjust scale range based on output size to avoid excessive upscaling
+    crop_scale = (0.7, 1.0) if size >= 384 else (0.5, 1.0)
     transforms.append(
         A.RandomResizedCrop(
             size=(size, size),  # Must be tuple (H, W) in Albumentations 2.0+
-            scale=(0.5, 1.0),
+            scale=crop_scale,
             interpolation=1,  # bilinear
         )
     )
