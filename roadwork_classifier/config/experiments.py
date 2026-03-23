@@ -437,23 +437,25 @@ EXPERIMENTS["dinov3h_pro"] = replace(
     label_smoothing=0.05,
 )
 
-# ViT-H+/16 v2 — evidence-based fixes for the 91% ceiling
+# ViT-H+/16 v2 — MIDOG 2025 winner verified settings + RSLoRA
 EXPERIMENTS["dinov3h_v2"] = replace(
     DINOV3_H16,
     run_name="dinov3h_v2",
     adapter_method="lora",
-    lora_r=16,
-    lora_alpha=32,
-    target_modules="auto",
+    lora_r=8,
+    lora_alpha=16,
+    lora_dropout=0.05,
+    target_modules=["q_proj", "v_proj"],
+    use_rslora=True,
     pooling="cls_mean",
-    head_dropout=0.3,
+    head_dropout=0.2,
     loss_type="focal",
     focal_gamma=2.0,
     lr_peft=1e-4,
     batch_size=16,
     grad_accum=2,
     warmup_ratio=0.1,
-    epochs_peft=50,
+    epochs_peft=60,
     epochs_partial=0,
     use_calibration=True,
     calibration_method="domain_aware",
@@ -463,7 +465,6 @@ EXPERIMENTS["dinov3h_v2"] = replace(
     tta_eval="light",
     tta_infer="auto",
     label_smoothing=0.03,
-    mixing_mode="cutmix",
 )
 
 # Minimal (Fast Iteration)

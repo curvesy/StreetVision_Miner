@@ -142,6 +142,9 @@ def apply_adapter(model: DINOv3Classifier, config: TrainConfig) -> DINOv3Classif
         if getattr(config, "alpha_pattern", None):
             extra_kwargs["alpha_pattern"] = config.alpha_pattern
         
+        # RSLoRA: stabilizes training at higher ranks (alpha/sqrt(r) instead of alpha/r)
+        use_rslora = getattr(config, "use_rslora", False)
+
         # LoRA or DoRA config
         adapter_config = LoraConfig(
             r=config.lora_r,
@@ -150,6 +153,7 @@ def apply_adapter(model: DINOv3Classifier, config: TrainConfig) -> DINOv3Classif
             target_modules=resolved,
             bias="none",
             use_dora=(config.adapter_method == "dora"),
+            use_rslora=use_rslora,
             task_type=TaskType.FEATURE_EXTRACTION,
             **extra_kwargs,
         )

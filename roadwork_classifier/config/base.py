@@ -189,6 +189,14 @@ class TrainConfig:
             "examples": [True, False, "eva"]
         }
     )
+
+    use_rslora: bool = field(
+        default=False,
+        metadata={
+            "doc": "Rank-Stabilized LoRA. Changes scaling from alpha/r to "
+                   "alpha/sqrt(r). Stabilizes training at higher ranks (r>=16)."
+        }
+    )
     
     # =========================================================================
     # CLASSIFICATION HEAD
