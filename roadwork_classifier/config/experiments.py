@@ -407,6 +407,34 @@ Changes from full_stack:
 Target: 99%+ with threshold at 0.50 (validator-compatible).
 """
 
+# ViT-H+/16 at native 518px resolution — the real push
+EXPERIMENTS["dinov3h_518"] = replace(
+    DINOV3_H16,
+    run_name="dinov3h_518",
+    image_size=518,
+    adapter_method="lora",
+    lora_r=16,
+    lora_alpha=32,
+    target_modules="all-linear",
+    loss_type="focal",
+    focal_gamma=2.0,
+    batch_size=4,
+    grad_accum=8,
+    epochs_peft=30,
+    epochs_partial=15,
+    unfreeze_last_n=4,
+    lr_partial=5e-6,
+    use_calibration=True,
+    calibration_method="domain_aware",
+    use_ema=True,
+    ema_decay=0.9999,
+    soup_strategy="greedy",
+    save_top_k=5,
+    tta_eval="light",
+    tta_infer="auto",
+    label_smoothing=0.05,
+)
+
 # Minimal (Fast Iteration)
 EXPERIMENTS["dinov3_minimal"] = replace(
     DINOV3_B16,  # Smaller model

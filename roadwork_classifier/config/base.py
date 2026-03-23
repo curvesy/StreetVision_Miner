@@ -703,7 +703,7 @@ class TrainConfig:
         
         # Validate image size is reasonable for backbone
         if self.backbone_type == "dinov3":
-            valid_dinov3 = [224, 518]  # Native DINOv3 resolutions
+            valid_dinov3 = [224, 384, 518]  # DINOv3 resolutions
             if self.image_size not in valid_dinov3:
                 warnings_list.append(
                     f"DINOv3 image_size={self.image_size} not in native "
