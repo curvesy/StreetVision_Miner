@@ -123,41 +123,43 @@ class Evaluator:
     def collect_logits_tta(
         self,
         dataset,
-        batch_size: int = 8,  # Smaller for TTA memory
+        batch_size: int = 8,  # Smaller for TTA memory (views multiply it)
     ) -> Tuple[np.ndarray, np.ndarray, List[str]]:
-        """Collect logits with Test-Time Augmentation.
-        
+        """Collect logits with Test-Time Augmentation (batched).
+
         Args:
-            dataset: HF dataset
+            dataset: HF dataset with pixel_values and labels
             batch_size: Batch size (smaller due to TTA memory)
-            
+
         Returns:
             (logits, labels, domains) tuple
         """
         if self.tta is None:
             return self.collect_logits(dataset, batch_size)
-        
+
         self.model.eval()
-        device = next(self.model.parameters()).device
-        
+
         all_logits = []
         all_labels = []
         all_domains = []
-        
-        for sample in dataset:
-            pixel_values = sample["pixel_values"]
-            if not isinstance(pixel_values, torch.Tensor):
-                pixel_values = torch.tensor(pixel_values)
-            
-            # TTA inference
-            tta_logits = self.tta.predict(self.model, pixel_values, device)
-            all_logits.append(tta_logits.mean(axis=0))  # Average over TTA views
-            
-            all_labels.append(sample["label"])
-            all_domains.append(sample.get("domain_type", "unknown"))
-        
+
+        for i in range(0, len(dataset), batch_size):
+            batch = dataset[i:i + batch_size]
+
+            pixel_values = torch.stack([
+                torch.tensor(pv) if not isinstance(pv, torch.Tensor) else pv
+                for pv in batch["pixel_values"]
+            ]).to(next(self.model.parameters()).device)
+
+            # TTA predict accepts [B, C, H, W] and returns aggregated [B, num_classes]
+            agg_logits, _ = self.tta.predict(self.model, pixel_values)
+            all_logits.append(agg_logits.cpu().numpy())
+
+            all_labels.extend(batch["label"])
+            all_domains.extend(batch.get("domain_type", ["unknown"] * len(batch["label"])))
+
         return (
-            np.array(all_logits),
+            np.concatenate(all_logits, axis=0),
             np.array(all_labels),
             all_domains,
         )

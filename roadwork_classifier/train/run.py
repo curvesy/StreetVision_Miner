@@ -439,47 +439,24 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
     elif ran_stage2:
         print("\nSkipping model soup (not compatible with merged Stage 2 model)")
     
-    # === Final Test Evaluation ===
+    # === Final Test Evaluation (uses Evaluator._eval_at for consistency) ===
     print("\n=== Final Test Evaluation ===")
 
     test_evaluator = Evaluator(model, processor, config, calibrator=calibrator)
     test_logits, test_labels, test_domains = test_evaluator.collect_logits(ds["test"])
     test_probs = _softmax(test_logits)[:, 1]
 
-    # Compute metrics at best threshold
-    from sklearn.metrics import (
-        accuracy_score, balanced_accuracy_score, matthews_corrcoef,
-        precision_score, recall_score, f1_score, roc_auc_score,
-    )
-
-    best_mcc, best_t = 0.0, 0.5
-    for t in np.arange(0.3, 0.7, 0.01):
-        preds = (test_probs > t).astype(int)
-        mcc = matthews_corrcoef(test_labels, preds)
-        if mcc > best_mcc:
-            best_mcc = mcc
-            best_t = t
-
-    preds = (test_probs > best_t).astype(int)
-    test_metrics = {
-        "eval_accuracy": accuracy_score(test_labels, preds),
-        "eval_balanced_accuracy": balanced_accuracy_score(test_labels, preds),
-        "eval_mcc": best_mcc,
-        "eval_precision": precision_score(test_labels, preds),
-        "eval_recall": recall_score(test_labels, preds),
-        "eval_f1": f1_score(test_labels, preds),
-        "eval_auroc": roc_auc_score(test_labels, test_probs),
-        "eval_best_threshold": best_t,
-    }
+    test_metrics = test_evaluator._eval_at(test_probs, test_labels, test_domains, "test")
 
     with open(run_dir / "test_metrics.json", "w") as f:
-        json.dump(test_metrics, f, indent=2)
+        json.dump({k: v for k, v in test_metrics.items() if k != "slices"}, f, indent=2)
 
     print(
-        f"Test complete: "
-        f"test_bal_acc={test_metrics['eval_balanced_accuracy']:.4f}, "
-        f"test_mcc={test_metrics['eval_mcc']:.4f}, "
-        f"test_accuracy={test_metrics['eval_accuracy']:.4f}"
+        f"Test: acc={test_metrics['accuracy']:.4f}, "
+        f"mcc={test_metrics['mcc']:.4f}, "
+        f"natix_acc={test_metrics['natix_accuracy']:.4f}, "
+        f"natix_mcc={test_metrics['natix_mcc']:.4f}, "
+        f"natix_reward={test_metrics['natix_reward_approx']:.4f}"
     )
 
     print(f"\n=== All artifacts saved to {run_dir} ===")
