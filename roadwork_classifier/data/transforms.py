@@ -76,7 +76,7 @@ def build_train_transform(
     
     # 1. Size normalization with random crop
     # Adjust scale range based on output size to avoid excessive upscaling
-    crop_scale = (0.7, 1.0) if size >= 384 else (0.5, 1.0)
+    crop_scale = (0.6, 1.0) if size >= 384 else (0.4, 1.0)
     transforms.append(
         A.RandomResizedCrop(
             size=(size, size),  # Must be tuple (H, W) in Albumentations 2.0+
@@ -105,16 +105,30 @@ def build_train_transform(
         )
     )
     
-    # 4. Gaussian blur (optional)
+    # 4. Dashcam-specific augmentations (real sensor failure modes)
+    transforms.append(A.MotionBlur(blur_limit=(3, 7), p=0.25))
+    transforms.append(A.ImageCompression(quality_range=(60, 95), p=0.35))
+    transforms.append(
+        A.RandomShadow(
+            shadow_roi=(0, 0.4, 1, 1),  # shadows on lower half (road area)
+            num_shadows_limit=(1, 2),
+            p=0.25,
+        )
+    )
+
+    # 5. Gaussian blur (optional)
     if config.use_blur:
         transforms.append(
             A.GaussianBlur(
-                blur_limit=3,  # Small blur
+                blur_limit=3,
                 p=0.2,
             )
         )
-    
-    # 5. Coarse dropout (optional, gray fill)
+
+    # 6. Grayscale (prevents color-only shortcuts)
+    transforms.append(A.ToGray(p=0.08))
+
+    # 7. Coarse dropout (optional, gray fill)
     # fill=128 (gray) not 0 (black) - black creates artificial dark features
     if config.use_coarse_dropout:
         transforms.append(

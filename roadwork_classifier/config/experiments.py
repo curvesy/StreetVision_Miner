@@ -84,6 +84,8 @@ EXPERIMENTS["dinov3h_final"] = replace(
     soup_strategy="none",
     tta_eval="light",
     tta_infer="auto",
+    # Augmentation
+    use_coarse_dropout=True,
     # Infrastructure
     torch_compile=False,
     gradient_checkpointing=False,  # A6000 48GB has enough VRAM
