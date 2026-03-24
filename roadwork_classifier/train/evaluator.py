@@ -13,10 +13,21 @@ import numpy as np
 import torch
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
-from sklearn.metrics import brier_score_loss
+from sklearn.metrics import (
+    accuracy_score,
+    balanced_accuracy_score,
+    brier_score_loss,
+    f1_score,
+    matthews_corrcoef,
+    precision_recall_fscore_support,
+    roc_auc_score,
+)
 
 from .metrics import compute_slice_metrics, _softmax, compute_metrics
 from .calibration import compute_ece, select_best_calibration
+
+# NATIX validator hard threshold — never changed
+NATIX_THRESHOLD = 0.50
 
 
 class Evaluator:
@@ -173,26 +184,17 @@ class Evaluator:
         best_t, best_bal = 0.5, 0.0
         for t in np.arange(0.05, 0.95, 0.01):
             preds = (probs > t).astype(int)
-            from sklearn.metrics import balanced_accuracy_score
             bal = balanced_accuracy_score(labels, preds)
             if bal > best_bal:
                 best_bal = bal
                 best_t = t
-        
+
         # Compute metrics at best threshold
         preds = (probs > best_t).astype(int)
-        
-        from sklearn.metrics import (
-            accuracy_score,
-            matthews_corrcoef,
-            precision_recall_fscore_support,
-            roc_auc_score,
-        )
-        
         p, r, f1, _ = precision_recall_fscore_support(
             labels, preds, average="binary", zero_division=0
         )
-        
+
         metrics = {
             "name": name,
             "threshold": float(best_t),
@@ -207,10 +209,21 @@ class Evaluator:
             "brier": float(brier_score_loss(labels, probs)),
             "n_samples": len(labels),
         }
-        
+
+        # NATIX-fixed metrics at threshold=0.50 (the actual scoring threshold)
+        natix_preds = (probs > NATIX_THRESHOLD).astype(int)
+        natix_acc = float(accuracy_score(labels, natix_preds))
+        natix_mcc = float(matthews_corrcoef(labels, natix_preds))
+        natix_f1 = float(f1_score(labels, natix_preds, zero_division=0))
+        natix_reward = max(0.0, 0.5 * natix_mcc + 0.5 * natix_acc) ** 3
+        metrics["natix_accuracy"] = natix_acc
+        metrics["natix_mcc"] = natix_mcc
+        metrics["natix_f1"] = natix_f1
+        metrics["natix_reward_approx"] = float(natix_reward)
+
         # Per-slice metrics
         metrics["slices"] = compute_slice_metrics(probs, labels, domains, best_t)
-        
+
         return metrics
     
     def run_eval_matrix(

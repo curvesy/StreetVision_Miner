@@ -20,7 +20,7 @@ from ..model.adapters import load_peft_model
 from ..train.metrics import _softmax
 
 
-def find_errors(run_dir: str, threshold: float = 0.5):
+def find_errors(run_dir: str, threshold: float = 0.5, split: str = "train"):
     run_dir = Path(run_dir)
 
     with open(run_dir / "config_resolved.json") as f:
@@ -50,12 +50,16 @@ def find_errors(run_dir: str, threshold: float = 0.5):
     size = config.image_size
     eval_tf = build_eval_transform(processor.image_mean, processor.image_std, size)
 
-    split = ds["val_model"]
-    print(f"Evaluating {len(split)} val_model samples...")
+    if split not in ds:
+        available = list(ds.keys())
+        print(f"Split '{split}' not found. Available: {available}")
+        return
+    split_ds = ds[split]
+    print(f"Evaluating {len(split_ds)} {split} samples...")
 
     errors = []
-    for i in range(len(split)):
-        sample = split[i]
+    for i in range(len(split_ds)):
+        sample = split_ds[i]
         img = sample["image"].convert("RGB")
         label = sample["label"]
 
@@ -82,7 +86,7 @@ def find_errors(run_dir: str, threshold: float = 0.5):
     errors.sort(key=lambda x: x["confidence"])
 
     print(f"\n{'='*60}")
-    print(f"Total errors: {len(errors)} / {len(split)} ({100*len(errors)/len(split):.1f}%)")
+    print(f"Total errors: {len(errors)} / {len(split_ds)} ({100*len(errors)/len(split_ds):.1f}%)")
     print(f"{'='*60}")
 
     fn = [e for e in errors if e["label"] == 1 and e["predicted"] == 0]
@@ -104,45 +108,61 @@ def find_errors(run_dir: str, threshold: float = 0.5):
     print(f"\nFull error list saved to {out_path}")
     print("Inspect these samples — low-confidence errors are likely mislabeled.")
 
-    # === Cleanlab Confident Learning ===
+    # === Cleanlab Confident Learning (cross-validated, unbiased) ===
     try:
         from cleanlab.filter import find_label_issues
         from cleanlab.rank import get_label_quality_scores
+        from sklearn.linear_model import LogisticRegression
+        from sklearn.model_selection import cross_val_predict
 
-        # Collect all predictions for cleanlab
+        # Step 1: Extract frozen CLS embeddings from backbone
+        print("\nExtracting CLS embeddings for cleanlab (cross-validated)...")
+        all_embeddings = []
         all_labels = []
-        all_probs_pos = []
-        for i in range(len(split)):
-            sample = split[i]
-            img = sample["image"].convert("RGB")
-            img_array = np.array(img)
-            augmented = eval_tf(image=img_array)
-            pixel_values = augmented["image"].unsqueeze(0).to(device)
-
+        batch_size = 32
+        for i in range(0, len(split_ds), batch_size):
+            end = min(i + batch_size, len(split_ds))
+            batch_tensors = []
+            for j in range(i, end):
+                sample = split_ds[j]
+                img = sample["image"].convert("RGB")
+                img_array = np.array(img)
+                augmented = eval_tf(image=img_array)
+                batch_tensors.append(augmented["image"])
+                all_labels.append(sample["label"])
+            pixel_values = torch.stack(batch_tensors).to(device)
             with torch.no_grad():
-                outputs = model(pixel_values=pixel_values)
-                probs = torch.softmax(outputs.logits, dim=-1)
-                all_probs_pos.append(probs[0, 1].item())
-            all_labels.append(sample["label"])
+                backbone_out = model.backbone(pixel_values=pixel_values)
+                cls_emb = backbone_out.last_hidden_state[:, 0].float().cpu().numpy()
+                all_embeddings.append(cls_emb)
 
-        all_labels_np = np.array(all_labels)
-        pred_probs = np.stack([1 - np.array(all_probs_pos), np.array(all_probs_pos)], axis=1)
+        X = np.concatenate(all_embeddings)
+        y = np.array(all_labels)
+        print(f"  Embeddings: {X.shape}, labels: {y.shape}")
 
+        # Step 2: 5-fold cross-validated predictions (out-of-sample, unbiased)
+        print("  Running 5-fold cross-validated predictions...")
+        clf = LogisticRegression(max_iter=2000, C=0.1, solver="lbfgs")
+        pred_probs = cross_val_predict(clf, X, y, cv=5, method="predict_proba")
+
+        # Step 3: Find label issues with unbiased probabilities
         issue_indices = find_label_issues(
-            labels=all_labels_np,
+            labels=y,
             pred_probs=pred_probs,
             return_indices_ranked_by="self_confidence",
         )
         quality_scores = get_label_quality_scores(
-            labels=all_labels_np,
+            labels=y,
             pred_probs=pred_probs,
         )
 
         cleanlab_results = {
+            "method": "cross_validated_cls_embeddings",
+            "cv_folds": 5,
             "num_issues": int(len(issue_indices)),
-            "mislabel_rate": f"{100 * len(issue_indices) / len(all_labels):.1f}%",
+            "mislabel_rate": f"{100 * len(issue_indices) / len(y):.1f}%",
             "issue_indices": issue_indices.tolist(),
-            "lowest_quality_indices": np.argsort(quality_scores)[:20].tolist(),
+            "lowest_quality_indices": np.argsort(quality_scores)[:50].tolist(),
         }
 
         cl_path = run_dir / "cleanlab_issues.json"
@@ -150,16 +170,18 @@ def find_errors(run_dir: str, threshold: float = 0.5):
             json.dump(cleanlab_results, f, indent=2)
 
         print(f"\nCleanlab: {len(issue_indices)} label issues "
-              f"({100 * len(issue_indices) / len(all_labels):.1f}% mislabel rate)")
+              f"({100 * len(issue_indices) / len(y):.1f}% mislabel rate)")
         print(f"Saved to {cl_path}")
 
     except ImportError:
-        print("\ncleanlab not installed — run: pip install cleanlab>=2.7.0")
+        print("\ncleanlab not installed — run: pip install cleanlab>=2.7.0 scikit-learn")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--run", required=True, help="Run directory")
     parser.add_argument("--threshold", type=float, default=0.5)
+    parser.add_argument("--split", default="train",
+                        help="Dataset split to analyze (train, val_model, test)")
     args = parser.parse_args()
-    find_errors(args.run, args.threshold)
+    find_errors(args.run, args.threshold, args.split)

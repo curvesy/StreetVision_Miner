@@ -70,10 +70,12 @@ EXPERIMENTS["dinov3h_final"] = replace(
     batch_size=16,
     grad_accum=2,
     warmup_ratio=0.10,
-    # Stage 2: Full FT after merge (20 epochs)
+    # Stage 2: Full FT after merge (20 epochs) with LLRD
     epochs_partial=20,
     unfreeze_last_n=-1,
     lr_partial=2e-5,
+    use_llrd=True,
+    llrd_decay=0.85,
     # Pipeline
     use_ema=True,
     ema_decay=0.9999,

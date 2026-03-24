@@ -12,11 +12,65 @@ HF Trainer factory with v5 compute_loss_func hook.
 import multiprocessing
 from typing import Optional, Callable
 
+import torch
 from transformers import Trainer, TrainingArguments, EarlyStoppingCallback
 
 from ..model.losses import build_loss, make_compute_loss_func
 from ..model.ema import EMACallback
 from ..data.collators import CutMixMixUpCollator
+from ..model.dinov3 import _get_backbone, _get_encoder_layers
+
+
+def _build_llrd_param_groups(model, base_lr: float, decay: float, weight_decay: float) -> list[dict]:
+    """Layer-wise LR decay: lower layers get geometrically smaller LRs.
+
+    Layer ordering (top = highest LR):
+      - Head/classifier: base_lr
+      - Layer N-1 (top): base_lr * decay
+      - Layer N-2: base_lr * decay^2
+      - ...
+      - Embeddings/remaining: base_lr * decay^(num_layers+1)
+    """
+    backbone = _get_backbone(model)
+    layers = list(_get_encoder_layers(backbone))
+    num_layers = len(layers)
+
+    assigned = set()
+    param_groups = []
+
+    # Head params — full LR (no decay)
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        if "classifier" in name or "head" in name or "pooler" in name:
+            param_groups.append({
+                "params": [param], "lr": base_lr,
+                "weight_decay": 0.0 if "bias" in name else weight_decay,
+            })
+            assigned.add(id(param))
+
+    # Encoder layers — decayed LR (top layer = decay^1, bottom = decay^N)
+    for layer_idx, layer in enumerate(layers):
+        depth_from_top = num_layers - layer_idx  # N for bottom, 1 for top
+        lr = base_lr * (decay ** depth_from_top)
+        layer_params = [p for p in layer.parameters() if p.requires_grad and id(p) not in assigned]
+        if layer_params:
+            param_groups.append({"params": layer_params, "lr": lr, "weight_decay": weight_decay})
+            assigned.update(id(p) for p in layer_params)
+
+    # Remaining (embeddings, layernorm, etc.) — lowest LR
+    remaining = [p for p in model.parameters() if p.requires_grad and id(p) not in assigned]
+    if remaining:
+        lr = base_lr * (decay ** (num_layers + 1))
+        param_groups.append({"params": remaining, "lr": lr, "weight_decay": weight_decay})
+
+    # Log LR range
+    lrs = [g["lr"] for g in param_groups]
+    total_params = sum(p.numel() for g in param_groups for p in g["params"])
+    print(f"LLRD: {len(param_groups)} groups, LR range [{min(lrs):.2e}, {max(lrs):.2e}], "
+          f"{total_params:,} params")
+
+    return param_groups
 
 
 def build_trainer(
@@ -139,6 +193,19 @@ def build_trainer(
     def preprocess_logits_for_metrics(logits, labels):
         return logits.detach().cpu()
     
+    # LLRD optimizer for Stage 2 full fine-tune
+    optimizers = (None, None)  # default: let Trainer build optimizer + scheduler
+    if getattr(config, "use_llrd", False) and stage == "partial":
+        param_groups = _build_llrd_param_groups(
+            model, learning_rate, config.llrd_decay, config.weight_decay
+        )
+        optimizer = torch.optim.AdamW(
+            param_groups,
+            betas=(0.9, 0.999),
+            eps=config.adam_epsilon,
+        )
+        optimizers = (optimizer, None)  # scheduler still built by Trainer
+
     # Build trainer
     trainer = Trainer(
         model=model,
@@ -150,6 +217,7 @@ def build_trainer(
         preprocess_logits_for_metrics=preprocess_logits_for_metrics,
         callbacks=callbacks,
         data_collator=collator,
+        optimizers=optimizers,
     )
-    
+
     return trainer

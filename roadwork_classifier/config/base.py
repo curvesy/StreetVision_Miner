@@ -429,6 +429,24 @@ class TrainConfig:
             "valid_range": (1e-10, 1e-3)
         }
     )
+
+    use_llrd: bool = field(
+        default=False,
+        metadata={
+            "doc": "Layer-wise LR decay for Stage 2 full FT. Lower layers "
+                   "get geometrically smaller LRs to prevent catastrophic "
+                   "forgetting. Standard for large ViT fine-tuning."
+        }
+    )
+
+    llrd_decay: float = field(
+        default=0.85,
+        metadata={
+            "doc": "Per-layer LR decay factor. Layer i from top gets "
+                   "base_lr * decay^i. 0.85-0.90 typical for ViT-H.",
+            "valid_range": (0.5, 1.0)
+        }
+    )
     
     # =========================================================================
     # LOSS FUNCTION
