@@ -141,7 +141,7 @@ def build_train_transform(
             )
         )
     
-    # 6. Normalization and tensor conversion
+    # 8. Normalization and tensor conversion
     transforms.append(A.Normalize(mean=image_mean, std=image_std))
     transforms.append(ToTensorV2())
     
