@@ -84,6 +84,12 @@ def compute_metrics(eval_pred, threshold_sweep=True):
     # Confusion matrix components
     tn, fp, fn, tp = confusion_matrix(labels, preds).ravel()
     
+    # NATIX validator metrics at fixed 0.50 threshold (actual scoring threshold)
+    natix_preds = (probs > 0.50).astype(int)
+    natix_acc = float(accuracy_score(labels, natix_preds))
+    natix_mcc = float(matthews_corrcoef(labels, natix_preds))
+    natix_reward = float(max(0.0, 0.5 * natix_mcc + 0.5 * natix_acc) ** 3)
+
     return {
         "accuracy": float(acc),
         "balanced_accuracy": float(bal_acc),
@@ -93,6 +99,10 @@ def compute_metrics(eval_pred, threshold_sweep=True):
         "f1": float(f1),
         "auroc": float(auroc),
         "best_threshold": float(best_threshold),
+        # NATIX validator (fixed threshold = 0.50)
+        "natix_accuracy": natix_acc,
+        "natix_mcc": natix_mcc,
+        "natix_reward_approx": natix_reward,
         # Confusion matrix for debugging
         "tp": int(tp),
         "tn": int(tn),

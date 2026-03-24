@@ -81,10 +81,13 @@ def _natix_extract(output_dir: Path, max_samples: int | None, threads: int):
             scene_desc = metadata.get("scene_description")
             has_desc = bool(scene_desc and str(scene_desc).strip())
 
-            # Clean filtering: only keep confident labels
-            if label == 1 and has_desc:
+            # Trust the label column directly — it encodes the NATIX scoring signal.
+            # label=0 WITH description = hard negative (roadwork visible but no
+            # active travel alteration). These are critical for learning the
+            # correct decision boundary.
+            if label == 1:
                 target = pos_dir
-            elif label == 0 and not has_desc:
+            elif label == 0:
                 target = neg_dir
             else:
                 target = unsure_dir

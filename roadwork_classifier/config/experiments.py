@@ -67,8 +67,8 @@ EXPERIMENTS["dinov3h_final"] = replace(
     # Stage 1: LoRA (60 epochs, MIDOG verified)
     epochs_peft=60,
     lr_peft=1e-4,
-    batch_size=16,
-    grad_accum=2,
+    batch_size=32,
+    grad_accum=1,
     warmup_ratio=0.10,
     # Stage 2: Full FT after merge (20 epochs) with LLRD
     epochs_partial=20,
@@ -86,7 +86,7 @@ EXPERIMENTS["dinov3h_final"] = replace(
     tta_infer="auto",
     # Infrastructure
     torch_compile=False,
-    gradient_checkpointing=True,
+    gradient_checkpointing=False,  # A6000 48GB has enough VRAM
 )
 
 # -----------------------------------------------------------------------------
