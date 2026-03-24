@@ -167,7 +167,8 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         print("\n=== Stage 0: Smoke Test ===")
 
         smoke_model = apply_adapter(model, config) if config.adapter_method != "none" else model
-        freeze_backbone(smoke_model)
+        if config.adapter_method != "none":
+            freeze_backbone(smoke_model)
 
         smoke_config = dataclasses.replace(
             config,

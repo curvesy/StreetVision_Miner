@@ -1,7 +1,7 @@
 """Find permanently misclassified samples for label cleaning.
 
 Usage:
-    python -m roadwork_classifier.tools.find_errors --run runs/dinov3h_max
+    python -m roadwork_classifier.tools.find_errors --run runs/dinov3h_final --split train
 """
 
 import argparse
@@ -10,14 +10,55 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from PIL import Image
 
 from ..config.base import TrainConfig
 from ..data.datasets import load_natix_dataset as load_natix
-from ..data.transforms import build_eval_transform, make_transform_fn
+from ..data.transforms import build_eval_transform
 from ..model.registry import build_model
 from ..model.adapters import load_peft_model
-from ..train.metrics import _softmax
+
+
+def _collect_predictions_and_embeddings(model, split_ds, eval_tf, device, batch_size=32):
+    """Single pass: collect logits, CLS embeddings, and labels from a split.
+
+    Returns:
+        probs_pos: (N,) array of positive-class probabilities
+        embeddings: (N, D) array of CLS embeddings
+        labels: (N,) array of ground-truth labels
+    """
+    all_probs_pos = []
+    all_embeddings = []
+    all_labels = []
+
+    for i in range(0, len(split_ds), batch_size):
+        end = min(i + batch_size, len(split_ds))
+        batch_tensors = []
+        for j in range(i, end):
+            sample = split_ds[j]
+            img = sample["image"].convert("RGB")
+            img_array = np.array(img)
+            augmented = eval_tf(image=img_array)
+            batch_tensors.append(augmented["image"])
+            all_labels.append(sample["label"])
+
+        pixel_values = torch.stack(batch_tensors).to(device)
+
+        with torch.no_grad():
+            # Get backbone CLS embeddings
+            backbone_out = model.backbone(pixel_values=pixel_values)
+            cls_emb = backbone_out.last_hidden_state[:, 0].float().cpu().numpy()
+            all_embeddings.append(cls_emb)
+
+            # Get full model logits → probabilities
+            outputs = model(pixel_values=pixel_values)
+            probs = torch.softmax(outputs.logits, dim=-1)
+            all_probs_pos.append(probs[:, 1].cpu().numpy())
+
+    return (
+        np.concatenate(all_probs_pos),
+        np.concatenate(all_embeddings),
+        np.array(all_labels),
+    )
 
 
 def find_errors(run_dir: str, threshold: float = 0.5, split: str = "train"):
@@ -45,10 +86,9 @@ def find_errors(run_dir: str, threshold: float = 0.5, split: str = "train"):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model.to(device)
 
-    # Load data (raw, no transforms yet)
+    # Load data
     ds = load_natix(config)
-    size = config.image_size
-    eval_tf = build_eval_transform(processor.image_mean, processor.image_std, size)
+    eval_tf = build_eval_transform(processor.image_mean, processor.image_std, config.image_size)
 
     if split not in ds:
         available = list(ds.keys())
@@ -57,36 +97,30 @@ def find_errors(run_dir: str, threshold: float = 0.5, split: str = "train"):
     split_ds = ds[split]
     print(f"Evaluating {len(split_ds)} {split} samples...")
 
+    # === Single-pass inference: predictions + embeddings ===
+    probs_pos, embeddings, labels = _collect_predictions_and_embeddings(
+        model, split_ds, eval_tf, device
+    )
+
+    # === Error analysis ===
+    preds = (probs_pos > threshold).astype(int)
+    wrong = preds != labels
+
     errors = []
-    for i in range(len(split_ds)):
-        sample = split_ds[i]
-        img = sample["image"].convert("RGB")
-        label = sample["label"]
-
-        img_array = np.array(img)
-        augmented = eval_tf(image=img_array)
-        pixel_values = augmented["image"].unsqueeze(0).to(device)
-
-        with torch.no_grad():
-            outputs = model(pixel_values=pixel_values)
-            probs = torch.softmax(outputs.logits, dim=-1)
-            prob_positive = probs[0, 1].item()
-
-        pred = 1 if prob_positive > threshold else 0
-        if pred != label:
-            errors.append({
-                "index": i,
-                "label": label,
-                "predicted": pred,
-                "prob_positive": round(prob_positive, 4),
-                "confidence": round(abs(prob_positive - 0.5) * 2, 4),
-            })
+    for i in np.where(wrong)[0]:
+        errors.append({
+            "index": int(i),
+            "label": int(labels[i]),
+            "predicted": int(preds[i]),
+            "prob_positive": round(float(probs_pos[i]), 4),
+            "confidence": round(float(abs(probs_pos[i] - 0.5) * 2), 4),
+        })
 
     # Sort by confidence (lowest = most uncertain = likely mislabeled)
     errors.sort(key=lambda x: x["confidence"])
 
     print(f"\n{'='*60}")
-    print(f"Total errors: {len(errors)} / {len(split_ds)} ({100*len(errors)/len(split_ds):.1f}%)")
+    print(f"Total errors: {len(errors)} / {len(labels)} ({100*len(errors)/len(labels):.1f}%)")
     print(f"{'='*60}")
 
     fn = [e for e in errors if e["label"] == 1 and e["predicted"] == 0]
@@ -100,7 +134,6 @@ def find_errors(run_dir: str, threshold: float = 0.5, split: str = "train"):
     for e in fp[:20]:
         print(f"  idx={e['index']} prob={e['prob_positive']:.3f} conf={e['confidence']:.3f}")
 
-    # Save full error list
     out_path = run_dir / "error_analysis.json"
     with open(out_path, "w") as f:
         json.dump({"threshold": threshold, "total_errors": len(errors),
@@ -115,52 +148,29 @@ def find_errors(run_dir: str, threshold: float = 0.5, split: str = "train"):
         from sklearn.linear_model import LogisticRegression
         from sklearn.model_selection import cross_val_predict
 
-        # Step 1: Extract frozen CLS embeddings from backbone
-        print("\nExtracting CLS embeddings for cleanlab (cross-validated)...")
-        all_embeddings = []
-        all_labels = []
-        batch_size = 32
-        for i in range(0, len(split_ds), batch_size):
-            end = min(i + batch_size, len(split_ds))
-            batch_tensors = []
-            for j in range(i, end):
-                sample = split_ds[j]
-                img = sample["image"].convert("RGB")
-                img_array = np.array(img)
-                augmented = eval_tf(image=img_array)
-                batch_tensors.append(augmented["image"])
-                all_labels.append(sample["label"])
-            pixel_values = torch.stack(batch_tensors).to(device)
-            with torch.no_grad():
-                backbone_out = model.backbone(pixel_values=pixel_values)
-                cls_emb = backbone_out.last_hidden_state[:, 0].float().cpu().numpy()
-                all_embeddings.append(cls_emb)
+        print(f"\nRunning cleanlab on {split} ({embeddings.shape[0]} samples, "
+              f"dim={embeddings.shape[1]})...")
 
-        X = np.concatenate(all_embeddings)
-        y = np.array(all_labels)
-        print(f"  Embeddings: {X.shape}, labels: {y.shape}")
-
-        # Step 2: 5-fold cross-validated predictions (out-of-sample, unbiased)
-        print("  Running 5-fold cross-validated predictions...")
+        # 5-fold cross-validated predictions on CLS embeddings (out-of-sample)
         clf = LogisticRegression(max_iter=2000, C=0.1, solver="lbfgs")
-        pred_probs = cross_val_predict(clf, X, y, cv=5, method="predict_proba")
+        pred_probs = cross_val_predict(clf, embeddings, labels, cv=5, method="predict_proba")
 
-        # Step 3: Find label issues with unbiased probabilities
         issue_indices = find_label_issues(
-            labels=y,
+            labels=labels,
             pred_probs=pred_probs,
             return_indices_ranked_by="self_confidence",
         )
         quality_scores = get_label_quality_scores(
-            labels=y,
+            labels=labels,
             pred_probs=pred_probs,
         )
 
         cleanlab_results = {
             "method": "cross_validated_cls_embeddings",
             "cv_folds": 5,
+            "split": split,
             "num_issues": int(len(issue_indices)),
-            "mislabel_rate": f"{100 * len(issue_indices) / len(y):.1f}%",
+            "mislabel_rate": f"{100 * len(issue_indices) / len(labels):.1f}%",
             "issue_indices": issue_indices.tolist(),
             "lowest_quality_indices": np.argsort(quality_scores)[:50].tolist(),
         }
@@ -169,8 +179,8 @@ def find_errors(run_dir: str, threshold: float = 0.5, split: str = "train"):
         with open(cl_path, "w") as f:
             json.dump(cleanlab_results, f, indent=2)
 
-        print(f"\nCleanlab: {len(issue_indices)} label issues "
-              f"({100 * len(issue_indices) / len(y):.1f}% mislabel rate)")
+        print(f"Cleanlab: {len(issue_indices)} label issues "
+              f"({100 * len(issue_indices) / len(labels):.1f}% mislabel rate)")
         print(f"Saved to {cl_path}")
 
     except ImportError:

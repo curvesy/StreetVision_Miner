@@ -170,9 +170,9 @@ def build_trainer(
     )
     
     # Callbacks
-    callbacks = [
-        EarlyStoppingCallback(early_stopping_patience=config.early_stopping)
-    ]
+    callbacks = []
+    if config.early_stopping > 0:
+        callbacks.append(EarlyStoppingCallback(early_stopping_patience=config.early_stopping))
     
     if config.use_ema:
         callbacks.append(EMACallback(decay=config.ema_decay))
