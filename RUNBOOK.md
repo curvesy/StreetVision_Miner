@@ -72,14 +72,11 @@ huggingface-cli login
 # Paste your HF token when prompted (get it from https://huggingface.co/settings/tokens)
 ```
 
-### 2e. Create clean_dataset
+### 2e. Prepare datasets
 
 ```bash
-# Step 1: Download from HF and organize into positive/negative dirs
-python3 extractor.py
-
-# Step 2: Split into train/test imagefolder structure
-python3 mover.py clean_dataset
+# NATIX dataset: download from HF → sort → split into train/test
+python3 -m roadwork_classifier.tools.prepare_dataset natix
 
 # Verify structure
 find clean_dataset -type d
@@ -88,9 +85,15 @@ find clean_dataset -type d
 #   clean_dataset/train/negative_cases/
 #   clean_dataset/test/positive_cases/
 #   clean_dataset/test/negative_cases/
-
-# Quick sanity check
 find clean_dataset -name "*.jpeg" | wc -l
+
+# ZOD supplementary negatives (2000 clean road frames → helps reach 99%)
+# Requires: pip install zod[cli]
+python3 -m roadwork_classifier.tools.prepare_dataset zod
+
+# Verify ZOD
+find clean_dataset_zod -type d
+find clean_dataset_zod -name "*.jpeg" | wc -l
 ```
 
 ---
@@ -201,6 +204,6 @@ After training, the model artifacts are in:
 | `CUDA out of memory` | Reduce `batch_size` to 8 or 4, increase `grad_accum` proportionally |
 | `No module named 'roadwork_classifier'` | Run from the `driver/` directory, not a subdirectory |
 | `dataset not found` | Run `huggingface-cli login` with valid token |
-| `clean_dataset not found` | Run `python3 extractor.py && python3 mover.py clean_dataset` |
+| `clean_dataset not found` | Run `python3 -m roadwork_classifier.tools.prepare_dataset natix` |
 | `torch.compile` crash in Stage 2 | Already disabled in config (`torch_compile=False`) |
 | `cleanlab not installed` | `pip install cleanlab>=2.7.0` |
