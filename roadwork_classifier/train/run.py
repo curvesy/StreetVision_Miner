@@ -410,7 +410,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
                         m.eval()
                         m.to(device)
                         evaluator = Evaluator(m, processor, config)
-                        logits, labels, _ = evaluator.collect_logits(ds["val_calib"])
+                        logits, labels, _ = evaluator.collect_logits(ds["val_model"])
                         probs = _softmax(logits)[:, 1]
                         from sklearn.metrics import matthews_corrcoef
                         best_mcc = 0.0

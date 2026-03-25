@@ -140,7 +140,7 @@ def build_trainer(
         
         # torch.compile
         torch_compile=torch_compile,
-        torch_compile_mode=config.compile_mode if torch_compile else None,
+        torch_compile_mode=config.compile_mode if torch_compile else "default",
         
         # Data loading
         dataloader_num_workers=min(8, multiprocessing.cpu_count()),
@@ -219,5 +219,10 @@ def build_trainer(
         data_collator=collator,
         optimizers=optimizers,
     )
+
+    # Move loss module to same device as model (register_buffer handles
+    # _WeightedCE, but this is robust for all current and future loss types)
+    device = next(model.parameters()).device
+    loss_fn.to(device)
 
     return trainer

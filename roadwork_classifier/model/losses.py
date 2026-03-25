@@ -16,7 +16,6 @@ All losses support:
 
 from __future__ import annotations
 
-import inspect
 from typing import TYPE_CHECKING
 
 import torch
@@ -151,11 +150,12 @@ class _WeightedCE(nn.Module):
         self.register_buffer("weights", weights)
         self.label_smoothing = label_smoothing
 
-    def forward(self, logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+    def forward(self, logits: torch.Tensor, labels: torch.Tensor, reduction: str = "mean") -> torch.Tensor:
         return F.cross_entropy(
             logits, labels,
             weight=self.weights,
             label_smoothing=self.label_smoothing,
+            reduction=reduction,
         )
 
 
@@ -235,17 +235,11 @@ def make_compute_loss_func(loss_fn: nn.Module):
         
         # Use sum reduction when num_items_in_batch is provided (grad accum)
         if num_items_in_batch is not None:
-            # Check if loss_fn.forward accepts a 'reduction' parameter
+            # Try sum reduction first (correct for grad accum)
             try:
-                sig = inspect.signature(loss_fn.forward)
-                has_reduction = 'reduction' in sig.parameters
-            except (ValueError, TypeError):
-                has_reduction = False
-
-            if has_reduction:
                 loss = loss_fn(logits, labels, reduction="sum")
-            else:
-                # Fallback: compute and sum
+            except TypeError:
+                # Loss doesn't accept reduction (e.g. timm ASL)
                 loss = loss_fn(logits, labels)
                 if loss.dim() > 0:
                     loss = loss.sum()
