@@ -143,6 +143,22 @@ class FocalLoss(nn.Module):
 # For single-label classification (softmax), use AsymmetricLossSingleLabel.
 
 
+class _WeightedCE(nn.Module):
+    """CrossEntropyLoss with weights that auto-move to the correct device."""
+
+    def __init__(self, weights: torch.Tensor, label_smoothing: float = 0.0):
+        super().__init__()
+        self.register_buffer("weights", weights)
+        self.label_smoothing = label_smoothing
+
+    def forward(self, logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+        return F.cross_entropy(
+            logits, labels,
+            weight=self.weights,
+            label_smoothing=self.label_smoothing,
+        )
+
+
 def build_loss(config: TrainConfig) -> nn.Module:
     """Build loss function from config.
     
@@ -182,10 +198,7 @@ def build_loss(config: TrainConfig) -> nn.Module:
         neg_ratio = 1.0 - pos_ratio
         weights = torch.tensor([1.0 / pos_ratio, 1.0 / neg_ratio])
         weights = weights / weights.sum()
-        return nn.CrossEntropyLoss(
-            weight=weights,
-            label_smoothing=config.label_smoothing,
-        )
+        return _WeightedCE(weights, config.label_smoothing)
     
     else:
         raise ValueError(f"Unknown loss_type: {config.loss_type}")
