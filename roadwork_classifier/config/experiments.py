@@ -44,51 +44,121 @@ from .base import TrainConfig
 EXPERIMENTS: dict[str, TrainConfig] = {}
 
 # -----------------------------------------------------------------------------
-# 1. PRIMARY: LoRA Stage 1 → merge → full FT Stage 2
-#    MIDOG 2025 winner verified settings + ASL + clean data
+# 1. BASELINE: Simple full fine-tune (no LoRA, no complex loss)
+#    Proves DINOv3-H+ backbone before adding complexity. Target: 95-96%.
 # -----------------------------------------------------------------------------
-EXPERIMENTS["dinov3h_final"] = replace(
+EXPERIMENTS["dinov3h_simple_ft"] = replace(
     DINOV3_H16,
-    run_name="dinov3h_final",
+    run_name="dinov3h_simple_ft",
     local_data_dir="clean_dataset",
-    # PEFT (MIDOG 2025 verified)
-    adapter_method="lora",
-    lora_r=8,
-    lora_alpha=16,
-    lora_dropout=0.05,
-    target_modules="auto",
-    use_rslora=True,
+    # Full FT from epoch 1 — like old ViT but with DINOv3-H
+    adapter_method="none",
     # Head
     pooling="cls_mean",
-    head_dropout=0.2,
-    # Loss — ASL for 83/17 imbalance (better than focal for binary)
-    loss_type="asl",
-    label_smoothing=0.03,
-    # Stage 1: LoRA (60 epochs, MIDOG verified)
-    epochs_peft=60,
-    lr_peft=1e-4,
-    batch_size=32,
-    grad_accum=1,
-    warmup_ratio=0.10,
-    # Stage 2: Full FT after merge (20 epochs) with LLRD
-    epochs_partial=20,
-    unfreeze_last_n=-1,
-    lr_partial=2e-5,
+    head_dropout=0.1,
+    drop_path_rate=0.0,
+    # Loss — weighted CE to handle 61% positive bias with ZOD
+    loss_type="weighted_ce",
+    label_smoothing=0.05,
+    # Training — simple, proven
+    epochs_peft=30,
+    lr_peft=2e-5,
+    batch_size=16,
+    grad_accum=2,                   # effective batch = 32
+    warmup_ratio=0.05,
+    weight_decay=0.05,
+    lr_scheduler="cosine",
+    grad_clip=1.0,
+    # No Stage 2 (this IS full FT from epoch 1)
+    epochs_partial=0,
+    unfreeze_last_n=0,
+    # LLRD to prevent catastrophic forgetting on 840M params
     use_llrd=True,
-    llrd_decay=0.85,
+    llrd_decay=0.95,
     # Pipeline
     use_ema=True,
-    ema_decay=0.9999,
+    ema_decay=0.999,
     use_calibration=True,
     calibration_method="domain_aware",
     soup_strategy="none",
     tta_eval="light",
     tta_infer="auto",
-    # Augmentation
-    use_coarse_dropout=True,
+    # Augmentation — mild only
+    use_heavy_aug=False,
+    crop_scale_min=0.7,
+    use_coarse_dropout=False,
+    use_blur=True,
+    mixing_mode="none",
+    # Data
+    use_zod=True,
+    zod_data_dir="zod_negatives",
     # Infrastructure
     torch_compile=False,
-    gradient_checkpointing=False,  # A6000 48GB has enough VRAM
+    gradient_checkpointing=False,
+    bf16=True,
+)
+
+# -----------------------------------------------------------------------------
+# 2. PRIMARY: DoRA Stage 1 → merge → full FT Stage 2 (all root causes fixed)
+#    Target: 97-98.5%.
+# -----------------------------------------------------------------------------
+EXPERIMENTS["dinov3h_final"] = replace(
+    DINOV3_H16,
+    run_name="dinov3h_final",
+    local_data_dir="clean_dataset",
+    # DoRA — better than LoRA at same param count for domain shift
+    adapter_method="dora",
+    lora_r=16,
+    lora_alpha=32,
+    lora_dropout=0.05,
+    target_modules="auto",
+    use_rslora=True,
+    # Head
+    pooling="cls_mean",
+    head_dropout=0.15,
+    drop_path_rate=0.1,
+    # Loss — ASL with balanced gamma (ZOD changes ratio to 61/39)
+    loss_type="asl",
+    label_smoothing=0.03,
+    asl_gamma_neg=2.0,              # was hardcoded 4.0 — too aggressive for 61/39
+    asl_gamma_pos=0.0,              # standard for binary
+    # Stage 1: DoRA adapter (60 epochs)
+    epochs_peft=60,
+    lr_peft=1e-4,
+    batch_size=32,
+    grad_accum=1,
+    warmup_ratio=0.05,
+    weight_decay=0.05,
+    lr_scheduler="cosine",
+    grad_clip=1.0,
+    # Stage 2: Full FT after merge (20 epochs) with LLRD
+    epochs_partial=20,
+    unfreeze_last_n=-1,
+    lr_partial=3e-5,
+    use_llrd=True,
+    llrd_decay=0.90,
+    # Pipeline
+    use_ema=True,
+    ema_decay=0.9999,
+    use_calibration=True,
+    calibration_method="domain_aware",
+    soup_strategy="greedy",
+    save_top_k=5,
+    tta_eval="light",
+    tta_infer="auto",
+    # Augmentation — mild (enable heavy after 97%+ confirmed)
+    use_heavy_aug=False,
+    crop_scale_min=0.7,
+    use_coarse_dropout=False,
+    use_blur=True,
+    mixing_mode="none",
+    # Data
+    use_zod=True,
+    zod_data_dir="zod_negatives",
+    # Infrastructure
+    torch_compile=False,
+    gradient_checkpointing=False,
+    bf16=True,
 )
 
 # -----------------------------------------------------------------------------

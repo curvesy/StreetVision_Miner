@@ -165,8 +165,8 @@ def build_loss(config: TrainConfig) -> nn.Module:
         # AsymmetricLossMultiLabel uses sigmoid (for multi-label only)
         from timm.loss import AsymmetricLossSingleLabel
         return AsymmetricLossSingleLabel(
-            gamma_pos=1.0,
-            gamma_neg=4.0,
+            gamma_pos=getattr(config, 'asl_gamma_pos', 1.0),
+            gamma_neg=getattr(config, 'asl_gamma_neg', 4.0),
             eps=0.1,
         )
     
@@ -176,9 +176,12 @@ def build_loss(config: TrainConfig) -> nn.Module:
         )
     
     elif config.loss_type == "weighted_ce":
-        # Inverse frequency weights for 83/17 split
-        weights = torch.tensor([1.0 / 0.83, 1.0 / 0.17])
-        weights = weights / weights.sum()  # Normalize
+        # Dynamic weights based on dataset composition
+        # With ZOD negatives: ~61/39 split. Without: ~80/20.
+        pos_ratio = 0.61 if getattr(config, 'use_zod', False) else 0.80
+        neg_ratio = 1.0 - pos_ratio
+        weights = torch.tensor([1.0 / pos_ratio, 1.0 / neg_ratio])
+        weights = weights / weights.sum()
         return nn.CrossEntropyLoss(
             weight=weights,
             label_smoothing=config.label_smoothing,

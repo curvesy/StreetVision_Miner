@@ -1,285 +1,377 @@
-Good — `infer/` and `reports/` are now built since last session. Now I have the full current state. Let me give you the complete index + all issues in one structured response.
-
-***
-
-## Full Project Index — Current State (March 23, 2026)
-
-Here is every file, what it does, and its exact status based on code I've read:
-
-### `config/` — ✅ Complete
-
-| File | Status | Notes |
-|---|---|---|
-| `base.py` | ✅ Clean | Full `TrainConfig` dataclass, single source of truth |
-| `backbones.py` | ✅ Clean | DINOv3-L/B + C-RADIOv4-H presets |
-| `experiments.py` | ✅ Clean | All named experiments: lora, dora, delora, asl, eva, cutmix, etc. |
-
-### `data/` — ✅ Complete
-
-| File | Status | Notes |
-|---|---|---|
-| `datasets.py` | ✅ Clean | HF loading, label norm, 3-way splits, ZOD merge |
-| `splits.py` | ✅ Clean | Stratified splits, manifest JSON saved |
-| `transforms.py` | ✅ Clean | Albumentations train/eval, CoarseDropout API correct |
-| `collators.py` | ✅ Clean | CutMix/MixUp, soft labels handled correctly |
-| `quality.py` | ✅ Clean | MD5 dedup, pHash, Cleanlab OOF, hard negative mining (17KB) |
-| `metadata.py` | ✅ Clean | real/synthetic/unknown tagging |
-
-### `model/` — ⚠️ 3 Issues
-
-| File | Status | Notes |
-|---|---|---|
-| `registry.py` | ✅ Clean | `build_model()` dispatcher |
-| `dinov3.py` | ✅ Clean | Custom classifier, register token skip, bf16 backbone → fp32 head cast |
-| `cradiov4.py` | ✅ Clean | Wrapper with same interface |
-| `adapters.py` | ✅ Clean | Runtime `resolve_target_modules`, EVA, safetensors-first save/load |
-| `losses.py` | ⚠️ Bug | ASL passes `smoothing=` kwarg — timm's API is `eps=0.1`, silently ignored |
-| `ema.py` | ⚠️ Bug | `on_evaluate` permanently overwrites training weights — no backup/restore |
-| `soup.py` | ✅ Clean | PEFT-aware greedy+uniform, safetensors-first, head averaging |
-
-### `train/` — ⚠️ 3 Issues
-
-| File | Status | Notes |
-|---|---|---|
-| `metrics.py` | ✅ Clean | Threshold sweep, MCC primary, AUROC, per-slice, conformal |
-| `evaluator.py` | ✅ Clean | Full eval matrix, per-domain breakdown, TTA paths |
-| `trainer_factory.py` | ⚠️ Bug | `compile_mode="reduce-overhead"` causes CUDAGraph crash with EMA in-place writes |
-| `run.py` | ⚠️ 3 Bugs | No resume, no smoke-skip sentinel, CUDAGraph crash (from compile_mode) |
-| `calibration/__init__.py` | ✅ Clean | `select_best_calibration()` ECE+Brier dual-gate |
-| `calibration/enhanced_calibrator.py` | ✅ Clean | Venn-ABERS + Beta + Platt + ATS-CP ensemble |
-| `calibration/ats_cp.py` | ✅ Clean | Adaptive Temperature Scaling + Conformal Prediction |
-| `calibration/domain_aware_calibrator.py` | ✅ Clean | Per-domain (real/synthetic) calibrators |
-| `calibration/platt_scaling.py` | ✅ Clean | LogisticRegression wrapper |
-
-### `infer/` — ✅ Now Built
-
-| File | Status | Notes |
-|---|---|---|
-| `tta.py` | ✅ Clean | Multi-scale + hflip TTA, light/full/auto policies |
-| `predict.py` | ✅ Clean | Full production API with Venn-ABERS intervals, conformal flag, auto TTA |
-
-### `reports/` — needs verification but structurally present 
-
-***
-
-## The 4 Bugs You Must Fix Right Now
-
-### 🔴 Bug 1 — `trainer_factory.py`: Wrong `compile_mode` → Your CUDAGraph Crash
-
-**File:** `trainer_factory.py` 
-**Line:** `torch_compile_mode=config.compile_mode` where `config.compile_mode = "reduce-overhead"`
-
-`reduce-overhead` uses CUDA Graphs which record static memory buffers. EMA's `on_step_end` does in-place `param.data =` writes on parameters the compiled graph still references — buffer gets overwritten before backward reads it. This is the exact crash you saw. [github](https://github.com/pytorch/pytorch/issues/144961)
-
-```python
-# CHANGE THIS in trainer_factory.py:
-torch_compile_mode=config.compile_mode if torch_compile else None,
-
-# TO THIS:
-torch_compile_mode="default",  # NEVER reduce-overhead with EMA in-place writes
-```
-
-And in `config/base.py`:
-```python
-compile_mode = "default"   # was "reduce-overhead"
-```
-
-***
-
-### 🔴 Bug 2 — `run.py`: No Resume → Loses All Progress on Restart
-
-**File:** `run.py` line ~232 
-
-```python
-# CURRENT (broken):
-trainer.train()
-
-# FIX — auto-resume from latest checkpoint:
-def _find_latest_checkpoint(run_dir: Path) -> str | None:
-    ckpts = sorted(run_dir.glob("checkpoint-*"),
-                   key=lambda p: int(p.name.split("-") [github](https://github.com/pytorch/pytorch/issues/144961)))
-    return str(ckpts[-1]) if ckpts else None
-
-# Then in train():
-resume_ckpt = _find_latest_checkpoint(run_dir)
-if resume_ckpt:
-    print(f"Resuming from {resume_ckpt}")
-trainer.train(resume_from_checkpoint=resume_ckpt)
-```
-
-HF Trainer handles everything: optimizer state, scheduler state, step count, RNG state. [github](https://github.com/huggingface/transformers/issues/43708)
-
-***
-
-### 🔴 Bug 3 — `run.py`: Smoke Test Runs Every Time → Wastes 2 Minutes Every Restart
-
-```python
-# ADD this sentinel check at the top of the smoke block:
-smoke_sentinel = run_dir / "smoke_passed.json"
-
-if smoke_sentinel.exists():
-    print("Smoke test already passed — skipping.")
-else:
-    # ... run smoke test ...
-    if not _check_smoke_passed(smoke_metrics, config, smoke_model):
-        raise RuntimeError("Smoke test failed - aborting")
-    # Write sentinel AFTER passing
-    with open(smoke_sentinel, "w") as f:
-        json.dump({"passed": True, "timestamp": str(torch.cuda.get_device_name(0))}, f)
-    print("Smoke test passed!")
-```
-
-***
-
-### 🟡 Bug 4 — `losses.py`: ASL `eps` silently ignored
-
-```python
-# CURRENT (broken — smoothing= is not a valid kwarg for timm ASL):
-return AsymmetricLossSingleLabel(
-    gamma_pos=1.0,
-    gamma_neg=4.0,
-    smoothing=config.label_smoothing,  # ← SILENTLY IGNORED
-)
-
-# FIX:
-return AsymmetricLossSingleLabel(
-    gamma_pos=1.0,
-    gamma_neg=4.0,
-    eps=0.1,  # probability clipping floor — actual timm parameter name
-)
-```
-
-***
-
-### 🟡 Bug 5 — `ema.py`: `on_evaluate` Corrupts Training Weights Every Epoch
-
-```python
-# ADD to EMACallback:
-
-@torch._dynamo.disable
-def on_evaluate(self, args, state, control, model=None, **kwargs):
-    """Swap EMA weights IN before evaluation."""
-    self._live_backup = {}
-    for name, param in model.named_parameters():
-        if name in self.shadow:
-            self._live_backup[name] = param.data.clone()
-            param.data.copy_(self.shadow[name])
-
-@torch._dynamo.disable
-def on_log(self, args, state, control, model=None, **kwargs):
-    """Restore training weights AFTER metrics are logged."""
-    if hasattr(self, '_live_backup') and self._live_backup:
-        for name, param in model.named_parameters():
-            if name in self._live_backup:
-                param.data.copy_(self._live_backup[name])
-        self._live_backup = {}
-
-# REMOVE the current on_evaluate that does permanent overwrite
-```
-
-***
-
-## What Is Genuinely Best-in-2026
-
-| Component | Why it's correct |
-|---|---|
-| DINOv3 + LoRA PEFT, frozen backbone | CVPR 2025: PEFT > full FT on 19 tasks for small datasets |
-| `compute_loss_func` v5 hook, not Trainer subclass | Native HF v5 pattern released Jan 2026 |
-| `num_items_in_batch` sum/mean switch + device cast | Exact canonical v5 gradient accumulation pattern |
-| `preprocess_logits_for_metrics` → `.detach().cpu()` NOT `.argmax()` | Preserves full logits for AUROC/ECE/threshold sweep |
-| Threshold sweep on `balanced_accuracy`, MCC as primary | Correct for 83/17 imbalanced binary classification |
-| 3-way val split: `val_model / val_calib / test` | Prevents calibration-leakage into checkpoint selection |
-| Venn-ABERS + Beta + Platt + ATS-CP domain-aware ensemble | Best log-loss calibration (arxiv 2601.19944, Jan 2026) |
-| `resolve_target_modules` auto-detection at runtime | Zero hardcoded assumptions about backbone layer names |
-| `safetensors`-first adapter load | PEFT 0.9+ default format, safer than `.bin` |
-| EVA LoRA with vision-specific prepare functions | Data-driven SVD rank init, vision prepare functions correct |
-| Cleanlab OOF 5-fold for label noise | Correct method — in-distribution probs give garbage results |
-| `on_step_end` adaptive EMA warmup `min(decay, (1+step)/(10+step))` | Prevents EMA from dominating too early |
-| `bf16=True, fp16=False` (not auto-flip) | Correct for A100/H100; auto-flip caused fp16 NaN on debug runs |
-
-The project foundation is architecturally excellent — the only things between you and a clean 30-epoch run are the 5 fixes above, all small and targeted.
-
-Everything is read. Full verdict:
-
-***
-
-## Full Review — What You Pushed
-
-### ✅ Everything Fixed Correctly
-
-**`ema.py`** — Perfect . The `on_evaluate` backup/restore + `on_log` restore pattern is exactly correct. `_live_backup` initialized in `__init__`, swap in `on_evaluate`, restore in `on_log`, permanent copy in `on_train_end`. This is the 2026 canonical pattern.
-
-**`losses.py`** — Perfect . `eps=0.1` is now correct, `smoothing=` removed. `inspect.signature()` replacing `__code__.co_varnames` is the right fix. Soft label detection for CutMix/MixUp via `dtype == float32 and dim > 1` is also correct.
-
-**`run.py`** — Perfect . Smoke sentinel `smoke_passed.json` working. `_find_latest_checkpoint()` + `trainer.train(resume_from_checkpoint=resume_ckpt)` is the correct HF Trainer resume pattern. greedy soup `val_fn` now evaluates `m` directly via `Evaluator`, not stale trainer reference.
-
-**`config/base.py`** — Perfect . `compile_mode` default is now `"default"` with explicit docstring explaining *why* `reduce-overhead` crashes with EMA in-place writes. The `__post_init__` validation is comprehensive and runtime-safe.
-
-**`trainer_factory.py`** — **One remaining issue**  below.
-
-***
-
-## The One Remaining Issue
-
-### 🔴 `trainer_factory.py` docstring still says `reduce-overhead`
-
-The code itself is correct — it reads `config.compile_mode` which defaults to `"default"` in `base.py`. But the **module docstring at line 6** still says:
-
-```python
-# trainer_factory.py line 6:
-# - torch.compile with reduce-overhead mode   ← WRONG, stale comment
-```
-
-This will confuse anyone (including future you) reading the file. One-line fix:
-
-```python
-# CHANGE:
-# - torch.compile with reduce-overhead mode
-# TO:
-# - torch.compile with 'default' mode (reduce-overhead crashes with EMA in-place writes)
-```
-
-***
-
-## One NEW Issue Found Reading `run.py` Fully
-
-### 🟡 Stage 2 partial unfreeze has no resume support
-
-Stage 1 has `_find_latest_checkpoint` + `resume_from_checkpoint` . Stage 2 does not:
-
-```python
-# Stage 2 — line ~270 in run.py:
-trainer.train()   # ← no resume_from_checkpoint here
-```
-
-If Stage 2 crashes mid-run, it restarts from scratch. Fix is identical to Stage 1:
-
-```python
-partial_run_dir = run_dir.parent / f"{config.run_name}_partial"
-resume_partial = _find_latest_checkpoint(partial_run_dir)
-trainer.train(resume_from_checkpoint=resume_partial)
-```
-
-***
-
-## Full Project Health Score
-
-| Module | Status |
-|---|---|
-| `config/base.py` | ✅ Best-in-class |
-| `config/experiments.py` | ✅ Clean |
-| `data/` (all 6 files) | ✅ Clean |
-| `model/dinov3.py` | ✅ Clean |
-| `model/adapters.py` | ✅ Clean |
-| `model/losses.py` | ✅ Fixed |
-| `model/ema.py` | ✅ Fixed |
-| `model/soup.py` | ✅ Clean |
-| `train/metrics.py` | ✅ Clean |
-| `train/evaluator.py` | ✅ Clean |
-| `train/calibration/` (4 files) | ✅ Clean |
-| `train/trainer_factory.py` | ⚠️ Stale docstring only |
-| `train/run.py` | ⚠️ Stage 2 missing resume |
-| `infer/predict.py` | ✅ Clean |
-| `infer/tta.py` | ✅ Clean |
-
-**Two tiny fixes left.** After those, the pipeline is production-ready — you can launch a full 30-epoch run and it will survive any crash/restart cleanly.
+Roadwork Classifier — Complete Plan to 99%                                                                                                       
+                                                        
+ Context
+
+ Problem: DINOv3-H+ (840M params) with LoRA is stuck at 90%. The old ViT-Base (86M) full FT on clean_dataset/ gets 96.5%.
+
+ 3 Root Causes (confirmed by code analysis + multiple agent reviews):
+ 1. Augmentation too aggressive — 9 heavy augs always-on (MotionBlur, Shadow, Compression, ToGray, CoarseDropout + strong BrightnessContrast 0.3
+ + crop_scale 0.4) vs old ViT's 3 mild augs. Destroys signal on 6K images.
+ 2. ASL gamma hardcoded — gamma_neg=4.0 in losses.py ignores config. With 80/20 imbalance, over-suppresses the scarce negative class gradient.
+ 3. LoRA r=8 too restrictive — Only 0.31% params trainable in Stage 1. Stage 2 full FT helps but starts from a weak adapter checkpoint.
+
+ NATIX scoring: reward = (0.5 * MCC + 0.5 * accuracy) ^ 3 at hard threshold 0.50. No metadata at inference — only images.
+
+ Dataset: 6,251 real images (ALL real, no synthetic). Two camera domains:
+ - Dashcam 1920x1080: 3,284 images (99% positive, only 45 negatives)
+ - Phone 4032x3024: 2,967 images (60/40 split)
+ - 55 mislabeled: label=0 but active travel_alteration tags
+
+ Target: 90% now → 97% Phase 1 → 98% Phase 2 → 99% Phase 3
+
+ ---
+ Previously Completed (Steps 1-10)
+
+ - local_data_dir in base.py + datasets.py
+ - adapter_method="none" bug fix in run.py
+ - Stage 2 full FT after LoRA merge
+ - unfreeze_last_n_blocks n=-1 fix in dinov3.py
+ - Soup uses val_calib (not val_model)
+ - Stage 2 condition != 0 (not > 0)
+ - valid_range: (-1, 48) for unfreeze_last_n
+ - Cleanlab integration in find_errors.py
+ - evaluate_run() loads Stage 2 > soup > Stage 1
+ - NATIX metrics added to Trainer live logs (metrics.py)
+
+ ---
+ DO NOW — 8 Steps Before Training
+
+ Step 1: Add 4 config fields to base.py
+
+ File: roadwork_classifier/config/base.py
+
+ Add in DATA AUGMENTATION section:
+ use_heavy_aug: bool = field(
+     default=False,
+     metadata={"doc": "Gate dashcam-specific heavy augs (MotionBlur, Shadow, Compression, ToGray). Off by default for small datasets."}
+ )
+ crop_scale_min: float = field(
+     default=0.7,
+     metadata={"doc": "Minimum scale for RandomResizedCrop. 0.7=mild, 0.4=aggressive.", "valid_range": (0.1, 1.0)}
+ )
+
+ Add in LOSS FUNCTION section:
+ asl_gamma_neg: float = field(
+     default=4.0,
+     metadata={"doc": "ASL negative gamma. 4.0 for extreme imbalance (95/5+), 2.0 for moderate (70/30).", "valid_range": (0.0, 10.0)}
+ )
+ asl_gamma_pos: float = field(
+     default=1.0,
+     metadata={"doc": "ASL positive gamma. Usually 0.0 or 1.0.", "valid_range": (0.0, 5.0)}
+ )
+
+ Step 2: Rewrite transforms.py — gate heavy augs, use config values
+
+ File: roadwork_classifier/data/transforms.py
+
+ Replace build_train_transform to:
+ - Read crop_scale_min from config (was hardcoded 0.4)
+ - Reduce BrightnessContrast from 0.3 to 0.2
+ - Reduce HueSaturationValue (sat/val 20→15, p 0.3→0.2)
+ - Gate MotionBlur, ImageCompression, RandomShadow, ToGray behind use_heavy_aug flag
+ - Keep GaussianBlur gated by existing use_blur
+ - Keep CoarseDropout gated by existing use_coarse_dropout
+
+ def build_train_transform(image_mean, image_std, size, config):
+     crop_scale_min = getattr(config, 'crop_scale_min', 0.7)
+     use_heavy_aug = getattr(config, 'use_heavy_aug', False)
+
+     transforms = [
+         A.RandomResizedCrop(size=(size, size), scale=(crop_scale_min, 1.0), interpolation=1),
+         A.HorizontalFlip(p=0.5),
+         A.RandomBrightnessContrast(brightness_limit=0.2, contrast_limit=0.2, p=0.5),
+         A.HueSaturationValue(hue_shift_limit=5, sat_shift_limit=15, val_shift_limit=15, p=0.2),
+     ]
+
+     if getattr(config, 'use_blur', True):
+         transforms.append(A.GaussianBlur(blur_limit=3, p=0.15))
+
+     if use_heavy_aug:
+         transforms += [
+             A.MotionBlur(blur_limit=(3, 7), p=0.2),
+             A.ImageCompression(quality_range=(65, 95), p=0.3),
+             A.RandomShadow(shadow_roi=(0, 0.4, 1, 1), num_shadows_limit=(1, 2), p=0.2),
+             A.ToGray(p=0.05),
+         ]
+
+     if getattr(config, 'use_coarse_dropout', False):
+         transforms.append(A.CoarseDropout(..., p=0.1))
+
+     transforms += [A.Normalize(mean=image_mean, std=image_std), ToTensorV2()]
+     return A.Compose(transforms)
+
+ Step 3: Fix ASL gamma in losses.py — read from config
+
+ File: roadwork_classifier/model/losses.py
+
+ Change the asl block (~line 167-171):
+ # BEFORE (hardcoded):
+ return AsymmetricLossSingleLabel(gamma_pos=1.0, gamma_neg=4.0, eps=0.1)
+
+ # AFTER (reads config):
+ return AsymmetricLossSingleLabel(
+     gamma_pos=getattr(config, 'asl_gamma_pos', 1.0),
+     gamma_neg=getattr(config, 'asl_gamma_neg', 4.0),
+     eps=0.1,
+ )
+
+ Also fix weighted_ce to not use hardcoded 0.83/0.17:
+ # AFTER:
+ pos_ratio = 0.61 if getattr(config, 'use_zod', False) else 0.80
+ neg_ratio = 1.0 - pos_ratio
+ weights = torch.tensor([1.0 / pos_ratio, 1.0 / neg_ratio])
+ weights = weights / weights.sum()
+
+ Step 4: Filter 55 mislabeled images in prepare_dataset.py
+
+ File: roadwork_classifier/tools/prepare_dataset.py
+
+ After loading each row, skip images where label=0 but travel_alteration contains active values like "Partially Blocked", "Blocked", "Lane
+ Closure", etc. These 55 images are confirmed mislabeled — they show actual roadwork but are labeled negative.
+
+ # Active travel_alteration values that indicate roadwork
+ ACTIVE_ALTERATIONS = {"Partially Blocked", "Blocked", "Lane Closure", "Detour", "Narrowed"}
+
+ # In the processing loop:
+ if label == 0:
+     ta = row.get("travel_alteration", "")
+     if any(val in ta for val in ACTIVE_ALTERATIONS):
+         # Relabel as positive (mislabeled negative)
+         label = 1
+
+ Step 5: Add NATIX-fixed threshold metrics to evaluator.py
+
+ File: roadwork_classifier/train/evaluator.py
+
+ After the existing threshold sweep, always compute and print metrics at threshold=0.50:
+ natix_preds = (probs[:, 1] > 0.50).astype(int)
+ metrics["natix_accuracy"] = accuracy_score(labels, natix_preds)
+ metrics["natix_mcc"] = matthews_corrcoef(labels, natix_preds)
+ metrics["natix_f1"] = f1_score(labels, natix_preds)
+ natix_reward = (0.5 * metrics["natix_mcc"] + 0.5 * metrics["natix_accuracy"]) ** 3
+ metrics["natix_reward_approx"] = natix_reward
+
+ Step 6: Fix find_errors.py to scan train split
+
+ File: roadwork_classifier/tools/find_errors.py
+
+ Add --split argument defaulting to train instead of hardcoded val_model:
+ parser.add_argument("--split", default="train", help="Split to analyze (train, val_model, test)")
+
+ Step 7: Create dinov3h_simple_ft experiment
+
+ File: roadwork_classifier/config/experiments.py
+
+ Simple full fine-tune — proves DINOv3-H baseline before adding complexity:
+ EXPERIMENTS["dinov3h_simple_ft"] = replace(
+     DINOV3_H16,
+     run_name="dinov3h_simple_ft",
+     local_data_dir="clean_dataset",
+     adapter_method="none",          # Full FT from epoch 1
+     pooling="cls_mean",
+     head_dropout=0.1,
+     drop_path_rate=0.0,
+     loss_type="ce",                 # Simple CE like old ViT
+     label_smoothing=0.05,
+     epochs_peft=30,
+     lr_peft=2e-5,
+     batch_size=16,
+     grad_accum=2,                   # effective batch = 32
+     warmup_ratio=0.05,
+     weight_decay=0.05,
+     lr_scheduler="cosine",
+     grad_clip=1.0,
+     epochs_partial=0,               # No Stage 2 — already full FT
+     unfreeze_last_n=0,
+     use_llrd=False,
+     use_ema=True,
+     ema_decay=0.999,
+     use_calibration=True,
+     calibration_method="domain_aware",
+     soup_strategy="none",
+     tta_eval="light",
+     tta_infer="auto",
+     use_heavy_aug=False,            # Mild augs only
+     crop_scale_min=0.7,
+     use_coarse_dropout=False,
+     use_blur=True,
+     mixing_mode="none",
+     use_zod=True,
+     zod_data_dir="zod_negatives",
+     torch_compile=False,
+     gradient_checkpointing=False,
+     bf16=True,
+ )
+
+ Step 8: Update dinov3h_final experiment
+
+ File: roadwork_classifier/config/experiments.py
+
+ Full pipeline with all root causes fixed:
+ EXPERIMENTS["dinov3h_final"] = replace(
+     DINOV3_H16,
+     run_name="dinov3h_final",
+     local_data_dir="clean_dataset",
+     adapter_method="dora",          # DoRA > LoRA at same param count
+     lora_r=16,                      # was 8. DoRA r=16 ~ LoRA r=32
+     lora_alpha=32,                  # keep alpha = 2*r
+     lora_dropout=0.05,
+     target_modules="auto",
+     use_rslora=True,
+     pooling="cls_mean",
+     head_dropout=0.15,
+     drop_path_rate=0.1,
+     loss_type="asl",
+     label_smoothing=0.03,
+     asl_gamma_neg=2.0,              # was hardcoded 4.0 — too aggressive for 61/39
+     asl_gamma_pos=0.0,              # standard for binary
+     epochs_peft=60,
+     lr_peft=1e-4,
+     batch_size=32,
+     grad_accum=1,
+     warmup_ratio=0.05,              # was 0.10
+     weight_decay=0.05,
+     lr_scheduler="cosine",
+     grad_clip=1.0,
+     epochs_partial=20,
+     unfreeze_last_n=-1,
+     lr_partial=3e-5,                # was 2e-5
+     use_llrd=True,
+     llrd_decay=0.90,                # was 0.85 — gentler decay
+     use_ema=True,
+     ema_decay=0.9999,
+     use_calibration=True,
+     calibration_method="domain_aware",
+     soup_strategy="greedy",         # was none
+     save_top_k=5,
+     tta_eval="light",
+     tta_infer="auto",
+     use_heavy_aug=False,            # Enable after 97%+ confirmed
+     crop_scale_min=0.7,             # was hardcoded 0.4
+     use_coarse_dropout=False,
+     use_blur=True,
+     mixing_mode="none",
+     use_zod=True,
+     zod_data_dir="zod_negatives",
+     torch_compile=False,
+     gradient_checkpointing=False,
+     bf16=True,
+ )
+
+ ---
+ DO LATER — After Phase 1+2 Results
+
+ ┌────────────────────────────────┬─────────────────────────────────┬────────────────────────────────────────────────────────────────────────┐
+ │              Item              │              When               │                                  Why                                   │
+ ├────────────────────────────────┼─────────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+ │ 518px native resolution        │ Phase 3 after 98%+ confirmed    │ DINOv3-H native is 518px. Current 224px loses detail. +1-2% expected   │
+ │                                │                                 │ but 4x slower                                                          │
+ ├────────────────────────────────┼─────────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+ │ Enable use_heavy_aug=True      │ After 97%+ without it           │ Heavy augs help generalization but only after model learns clean       │
+ │                                │                                 │ signal first                                                           │
+ ├────────────────────────────────┼─────────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+ │ WeightedRandomSampler          │ If class imbalance still hurts  │ Ensures every batch sees balanced classes. Complements loss            │
+ │                                │ after ZOD                       │ reweighting                                                            │
+ ├────────────────────────────────┼─────────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+ │ Stratified val/test by camera  │ Before Phase 3                  │ Currently random split may over-represent phone images in val. Need    │
+ │ type                           │                                 │ dashcam-specific metrics                                               │
+ ├────────────────────────────────┼─────────────────────────────────┼────────────────────────────────────────────────────────────────────────┤
+ │ CoarseDropout                  │ After 98%+                      │ Occlusion robustness, but can hurt if enabled too early                │
+ └────────────────────────────────┴─────────────────────────────────┴────────────────────────────────────────────────────────────────────────┘
+
+ ---
+ REJECTED — With Reasons
+
+ ┌─────────────────────┬─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+ │     Suggestion      │                                                      Why Skip                                                       │
+ ├─────────────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+ │ Metadata fusion     │ NATIX validator sends ONLY images at inference — no metadata available. Using travel_alteration as input = giving   │
+ │ head                │ model the answer key during train that vanishes at test                                                             │
+ ├─────────────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+ │ CaRA adapter        │ Not in PEFT library. Standalone repo, would require vendoring custom code                                           │
+ ├─────────────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+ │ r=4 instead of r=8  │ MIDOG 2025 winner used r=8. No evidence r=4 better for binary                                                       │
+ ├─────────────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+ │ drop_path_rate      │ Marginal. 0.1 is pretrained default. Ablate later if needed                                                         │
+ │ 0.1→0.2             │                                                                                                                     │
+ └─────────────────────┴─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+ ---
+ Files Modified Summary
+
+ ┌──────────────────────────────────────────────┬───────────────────────────────────────────────────────────────────────────────────────┐
+ │                     File                     │                                        Changes                                        │
+ ├──────────────────────────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────┤
+ │ roadwork_classifier/config/base.py           │ Add use_heavy_aug, crop_scale_min, asl_gamma_neg, asl_gamma_pos fields                │
+ ├──────────────────────────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────┤
+ │ roadwork_classifier/data/transforms.py       │ Gate heavy augs behind use_heavy_aug, read crop_scale_min, reduce brightness/contrast │
+ ├──────────────────────────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────┤
+ │ roadwork_classifier/model/losses.py          │ ASL reads gamma from config, fix weighted_ce ratios                                   │
+ ├──────────────────────────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────┤
+ │ roadwork_classifier/tools/prepare_dataset.py │ Relabel 55 mislabeled images (label=0 + active travel_alteration)                     │
+ ├──────────────────────────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────┤
+ │ roadwork_classifier/train/evaluator.py       │ Add NATIX-fixed threshold (0.50) metrics                                              │
+ ├──────────────────────────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────┤
+ │ roadwork_classifier/tools/find_errors.py     │ Add --split arg, default to train                                                     │
+ ├──────────────────────────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────┤
+ │ roadwork_classifier/config/experiments.py    │ New dinov3h_simple_ft + updated dinov3h_final                                         │
+ └──────────────────────────────────────────────┴───────────────────────────────────────────────────────────────────────────────────────┘
+
+ ---
+ Expected Gains Per Fix
+
+ ┌──────────────────────────────────────┬────────────────────┬────────────────┐
+ │                 Fix                  │        File        │ Estimated Gain │
+ ├──────────────────────────────────────┼────────────────────┼────────────────┤
+ │ crop_scale 0.4→0.7 + gate heavy augs │ transforms.py      │ +3-4%          │
+ ├──────────────────────────────────────┼────────────────────┼────────────────┤
+ │ adapter_method="dora", r=8→16        │ experiments.py     │ +2-3%          │
+ ├──────────────────────────────────────┼────────────────────┼────────────────┤
+ │ asl_gamma_neg 4→2 reads config       │ losses.py          │ +1-2%          │
+ ├──────────────────────────────────────┼────────────────────┼────────────────┤
+ │ ZOD negatives (80/20→61/39 balance)  │ experiments.py     │ +1-2%          │
+ ├──────────────────────────────────────┼────────────────────┼────────────────┤
+ │ Fix 55 mislabeled images             │ prepare_dataset.py │ +0.5-1%        │
+ ├──────────────────────────────────────┼────────────────────┼────────────────┤
+ │ llrd_decay 0.85→0.90                 │ experiments.py     │ +1%            │
+ ├──────────────────────────────────────┼────────────────────┼────────────────┤
+ │ warmup_ratio 0.10→0.05               │ experiments.py     │ +0.5%          │
+ ├──────────────────────────────────────┼────────────────────┼────────────────┤
+ │ soup_strategy greedy (Phase 2)       │ experiments.py     │ +0.5%          │
+ ├──────────────────────────────────────┼────────────────────┼────────────────┤
+ │ 518px native (Phase 3)               │ experiments.py     │ +1-2%          │
+ └──────────────────────────────────────┴────────────────────┴────────────────┘
+
+ ---
+ Execution Order
+
+ Phase 1 — Simple Full FT (target: 97%+, ~2.5hrs on A6000)
+
+ # 1. Prepare clean data with mislabel fix
+ python3 -m roadwork_classifier.tools.prepare_dataset --output clean_dataset
+
+ # 2. Smoke test
+ python3 -m roadwork_classifier.train.run smoke --experiment dinov3_minimal
+
+ # 3. Run simple full FT
+ python3 -m roadwork_classifier.train.run train --experiment dinov3h_simple_ft
+
+ Phase 2 — Full Pipeline (target: 98%+, ~8hrs)
+
+ python3 -m roadwork_classifier.train.run train --experiment dinov3h_final
+
+ Phase 3 — 518px Native (target: 99%, ~12hrs)
+
+ # Create dinov3h_final_518 variant with size=518
+ python3 -m roadwork_classifier.train.run train --experiment dinov3h_final_518
+
+ Verification
+
+ 1. Syntax check: python3 -c "from roadwork_classifier.config.experiments import EXPERIMENTS; print(list(EXPERIMENTS.keys()))" — no import errors
+ 2. Config fields: Verify use_heavy_aug, crop_scale_min, asl_gamma_neg, asl_gamma_pos exist in TrainConfig
+ 3. Transforms: Confirm heavy augs are OFF when use_heavy_aug=False (print augmentation list at train start)
+ 4. ASL gamma: Confirm gamma_neg=2.0 appears in training logs (not hardcoded 4.0)
+ 5. NATIX metrics: Confirm natix_accuracy, natix_mcc, natix_reward_approx printed at eval
+ 6. Phase 1 target: Simple FT should reach 97%+ — if not, augmentation or data issue remains
+ 7. Phase 2 target: DoRA + Stage 2 full FT should reach 98%+
+ 8. Final target: 99% with 518px + calibration + TTA

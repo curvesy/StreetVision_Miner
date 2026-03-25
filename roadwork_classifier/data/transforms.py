@@ -72,76 +72,72 @@ def build_train_transform(
     import albumentations as A
     from albumentations.pytorch import ToTensorV2
     
+    crop_scale_min = getattr(config, 'crop_scale_min', 0.7)
+    use_heavy_aug = getattr(config, 'use_heavy_aug', False)
+
     transforms = []
-    
-    # 1. Size normalization with random crop
-    # Adjust scale range based on output size to avoid excessive upscaling
-    crop_scale = (0.6, 1.0) if size >= 384 else (0.4, 1.0)
+
+    # 1. Size normalization with random crop (reads from config)
     transforms.append(
         A.RandomResizedCrop(
-            size=(size, size),  # Must be tuple (H, W) in Albumentations 2.0+
-            scale=crop_scale,
+            size=(size, size),
+            scale=(crop_scale_min, 1.0),
             interpolation=1,  # bilinear
         )
     )
-    
+
     # 2. Horizontal flip (safe for road scenes)
     transforms.append(A.HorizontalFlip(p=0.5))
-    
-    # 3. Color augmentations
+
+    # 3. Color augmentations (mild defaults)
     transforms.append(
         A.RandomBrightnessContrast(
-            brightness_limit=0.3,
-            contrast_limit=0.3,
+            brightness_limit=0.2,
+            contrast_limit=0.2,
             p=0.5,
         )
     )
     transforms.append(
         A.HueSaturationValue(
-            hue_shift_limit=5,      # Small hue shift (roads are color-specific)
-            sat_shift_limit=20,     # Moderate saturation
-            val_shift_limit=20,     # Moderate value
-            p=0.3,
-        )
-    )
-    
-    # 4. Dashcam-specific augmentations (real sensor failure modes)
-    transforms.append(A.MotionBlur(blur_limit=(3, 7), p=0.25))
-    transforms.append(A.ImageCompression(quality_range=(60, 95), p=0.35))
-    transforms.append(
-        A.RandomShadow(
-            shadow_roi=(0, 0.4, 1, 1),  # shadows on lower half (road area)
-            num_shadows_limit=(1, 2),
-            p=0.25,
+            hue_shift_limit=5,
+            sat_shift_limit=15,
+            val_shift_limit=15,
+            p=0.2,
         )
     )
 
-    # 5. Gaussian blur (optional)
+    # 4. Gaussian blur (optional)
     if config.use_blur:
         transforms.append(
-            A.GaussianBlur(
-                blur_limit=3,
+            A.GaussianBlur(blur_limit=3, p=0.15)
+        )
+
+    # 5. Dashcam-specific heavy augmentations — ONLY when explicitly enabled
+    if use_heavy_aug:
+        transforms.append(A.MotionBlur(blur_limit=(3, 7), p=0.2))
+        transforms.append(A.ImageCompression(quality_range=(65, 95), p=0.3))
+        transforms.append(
+            A.RandomShadow(
+                shadow_roi=(0, 0.4, 1, 1),
+                num_shadows_limit=(1, 2),
                 p=0.2,
             )
         )
+        transforms.append(A.ToGray(p=0.05))
 
-    # 6. Grayscale (prevents color-only shortcuts)
-    transforms.append(A.ToGray(p=0.08))
-
-    # 7. Coarse dropout (optional, gray fill)
-    # fill=128 (gray) not 0 (black) - black creates artificial dark features
+    # 6. Coarse dropout (optional, gray fill)
     if config.use_coarse_dropout:
         transforms.append(
             A.CoarseDropout(
-                num_holes_range=(1, 8),
-                hole_height_range=(0.05, 0.1),
-                hole_width_range=(0.05, 0.1),
-                fill=128,  # Gray fill
+                num_holes_range=(1, 6),
+                hole_height_range=(0.04, 0.08),
+                hole_width_range=(0.04, 0.08),
+                fill=128,
                 p=0.1,
             )
         )
-    
-    # 8. Normalization and tensor conversion
+
+    # 7. Normalization and tensor conversion
     transforms.append(A.Normalize(mean=image_mean, std=image_std))
     transforms.append(ToTensorV2())
     

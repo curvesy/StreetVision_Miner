@@ -44,6 +44,10 @@ log = logging.getLogger(__name__)
 
 CLASSES = ["positive_cases", "negative_cases"]
 
+# travel_alteration values that indicate active roadwork — images with these
+# tags but label=0 are confirmed mislabeled (55 cases found in dataset audit)
+ACTIVE_ALTERATIONS = {"Partially Blocked", "Blocked", "Lane Closure", "Detour", "Narrowed"}
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # NATIX (HuggingFace)
@@ -81,10 +85,14 @@ def _natix_extract(output_dir: Path, max_samples: int | None, threads: int):
             scene_desc = metadata.get("scene_description")
             has_desc = bool(scene_desc and str(scene_desc).strip())
 
-            # Trust the label column directly — it encodes the NATIX scoring signal.
-            # label=0 WITH description = hard negative (roadwork visible but no
-            # active travel alteration). These are critical for learning the
-            # correct decision boundary.
+            # Trust the label column, but fix known mislabels:
+            # 55 images have label=0 but active travel_alteration tags
+            # (e.g. "Partially Blocked") — these are roadwork, relabel as positive.
+            if label == 0:
+                ta = str(metadata.get("travel_alteration", "") or "")
+                if any(val in ta for val in ACTIVE_ALTERATIONS):
+                    label = 1  # Relabel: mislabeled negative → positive
+
             if label == 1:
                 target = pos_dir
             elif label == 0:

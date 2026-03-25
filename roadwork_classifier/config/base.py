@@ -477,6 +477,23 @@ class TrainConfig:
             "valid_range": (0.0, 10.0)
         }
     )
+
+    asl_gamma_neg: float = field(
+        default=4.0,
+        metadata={
+            "doc": "ASL negative gamma. 4.0 for extreme imbalance (95/5+), "
+                   "2.0 for moderate (70/30).",
+            "valid_range": (0.0, 10.0)
+        }
+    )
+
+    asl_gamma_pos: float = field(
+        default=1.0,
+        metadata={
+            "doc": "ASL positive gamma. Usually 0.0 or 1.0.",
+            "valid_range": (0.0, 5.0)
+        }
+    )
     
     # =========================================================================
     # DATA AUGMENTATION
@@ -504,6 +521,23 @@ class TrainConfig:
         default=True,
         metadata={
             "doc": "Enable Gaussian blur augmentation. Road-scene safe."
+        }
+    )
+
+    use_heavy_aug: bool = field(
+        default=False,
+        metadata={
+            "doc": "Gate dashcam-specific heavy augs (MotionBlur, Shadow, "
+                   "Compression, ToGray). Off by default for small datasets."
+        }
+    )
+
+    crop_scale_min: float = field(
+        default=0.7,
+        metadata={
+            "doc": "Minimum scale for RandomResizedCrop. "
+                   "0.7=mild, 0.4=aggressive.",
+            "valid_range": (0.1, 1.0)
         }
     )
     
