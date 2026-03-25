@@ -89,8 +89,8 @@ EXPERIMENTS["dinov3h_simple_ft"] = replace(
     use_coarse_dropout=False,
     use_blur=True,
     mixing_mode="none",
-    # Data
-    use_zod=True,
+    # Data — set use_zod=True when ZOD negatives are prepared
+    use_zod=False,
     zod_data_dir="zod_negatives",
     # Infrastructure
     torch_compile=False,
@@ -152,8 +152,8 @@ EXPERIMENTS["dinov3h_final"] = replace(
     use_coarse_dropout=False,
     use_blur=True,
     mixing_mode="none",
-    # Data
-    use_zod=True,
+    # Data — set use_zod=True when ZOD negatives are prepared
+    use_zod=False,
     zod_data_dir="zod_negatives",
     # Infrastructure
     torch_compile=False,
