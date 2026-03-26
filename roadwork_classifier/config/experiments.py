@@ -220,6 +220,104 @@ EXPERIMENTS["dinov3_minimal"] = replace(
     local_data_dir=None,
 )
 
+# -----------------------------------------------------------------------------
+# 6. MAX DATA: Full FT on ALL HF data, LLRD, validator augmentations
+#    Primary competition experiment. Target: 97-99%.
+# -----------------------------------------------------------------------------
+EXPERIMENTS["dinov3h_max"] = replace(
+    DINOV3_H16,
+    run_name="dinov3h_max",
+    local_data_dir=None,              # Load ALL from HF hub (~8,400 images)
+    # Max data — no test holdout
+    val_model_split=0.05,
+    val_calib_split=0.05,
+    test_split=0.0,                   # Train on 90% of ALL data
+    # Full FT with LLRD
+    adapter_method="none",
+    use_llrd=True,
+    llrd_decay=0.90,
+    # Head
+    pooling="cls_mean",
+    head_dropout=0.15,
+    drop_path_rate=0.0,
+    # Loss
+    loss_type="weighted_ce",
+    label_smoothing=0.05,
+    # Training
+    epochs_peft=40,
+    lr_peft=2e-5,
+    batch_size=16,
+    grad_accum=2,                     # effective batch = 32
+    warmup_ratio=0.05,
+    weight_decay=0.05,
+    lr_scheduler="cosine",
+    grad_clip=1.0,
+    # No Stage 2 (already full FT)
+    epochs_partial=0,
+    unfreeze_last_n=0,
+    # Pipeline
+    use_ema=True,
+    ema_decay=0.9999,
+    use_calibration=True,
+    calibration_method="enhanced",    # NOT domain_aware
+    soup_strategy="none",
+    tta_eval="light",
+    tta_infer="auto",
+    # Augmentation — includes validator augmentations (Rotate+VFlip in transforms.py)
+    use_heavy_aug=False,
+    crop_scale_min=0.7,
+    use_coarse_dropout=False,
+    use_blur=True,
+    mixing_mode="none",
+    # No ZOD yet
+    use_zod=False,
+    # Infrastructure
+    torch_compile=False,
+    gradient_checkpointing=False,
+    bf16=True,
+    early_stopping=10,
+)
+
+# -----------------------------------------------------------------------------
+# 7. MAX DATA + DoRA: Phase 2 fallback if full FT isn't enough
+# -----------------------------------------------------------------------------
+EXPERIMENTS["dinov3h_max_dora"] = replace(
+    EXPERIMENTS["dinov3h_max"],
+    run_name="dinov3h_max_dora",
+    adapter_method="dora",
+    lora_r=16,
+    lora_alpha=32,
+    lora_dropout=0.05,
+    target_modules="auto",
+    use_rslora=True,
+    lr_peft=1e-4,
+    epochs_peft=60,
+    # Stage 2: full FT after merge
+    epochs_partial=20,
+    unfreeze_last_n=-1,
+    lr_partial=3e-5,
+    # ASL for better imbalance handling
+    loss_type="asl",
+    asl_gamma_neg=2.0,
+    asl_gamma_pos=0.0,
+    label_smoothing=0.03,
+    # Greedy soup for Stage 1 checkpoints
+    soup_strategy="greedy",
+    save_top_k=5,
+)
+
+# -----------------------------------------------------------------------------
+# 8. MAX DATA + 518px native resolution: Phase 3
+# -----------------------------------------------------------------------------
+EXPERIMENTS["dinov3h_max_518"] = replace(
+    EXPERIMENTS["dinov3h_max"],
+    run_name="dinov3h_max_518",
+    image_size=518,
+    batch_size=4,
+    grad_accum=8,                     # effective batch = 32
+    gradient_checkpointing=True,      # Needed for 518px VRAM
+)
+
 
 # =============================================================================
 # REGISTRY FUNCTIONS

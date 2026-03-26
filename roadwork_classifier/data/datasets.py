@@ -59,6 +59,12 @@ def load_natix_dataset(config: TrainConfig) -> DatasetDict:
     else:
         ds = load_dataset(config.hf_dataset)
 
+    # When test_split=0.0, merge all HF splits into one for max training data
+    if config.test_split == 0.0 and "test" in ds and "val_model" not in ds:
+        print("test_split=0.0: merging HF test split into train for max data")
+        merged = concatenate_datasets([ds["train"], ds["test"]])
+        ds = DatasetDict({"train": merged})
+
     # Create stratified splits using sklearn + .select() (no .map() = no pyarrow overflow)
     if "val_model" in ds and "val_calib" in ds and "test" in ds:
         pass
@@ -173,12 +179,16 @@ def create_stratified_splits(
         holdout_idx, test_size=vct_ratio, stratify=holdout_labels, random_state=config.seed
     )
 
-    # Split: val_calib vs test
-    vct_labels = labels[vct_idx]
-    test_ratio = config.test_split / (config.val_calib_split + config.test_split)
-    vc_idx, test_idx = train_test_split(
-        vct_idx, test_size=test_ratio, stratify=vct_labels, random_state=config.seed
-    )
+    # Split: val_calib vs test (skip when test_split=0.0)
+    if config.test_split == 0.0:
+        vc_idx = vct_idx
+        test_idx = np.array([], dtype=int)
+    else:
+        vct_labels = labels[vct_idx]
+        test_ratio = config.test_split / (config.val_calib_split + config.test_split)
+        vc_idx, test_idx = train_test_split(
+            vct_idx, test_size=test_ratio, stratify=vct_labels, random_state=config.seed
+        )
 
     train_ds = dataset.select(train_idx)
     val_model_ds = dataset.select(vm_idx)

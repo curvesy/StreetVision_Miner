@@ -72,12 +72,14 @@ def build_train_transform(
     import albumentations as A
     from albumentations.pytorch import ToTensorV2
     
-    crop_scale_min = getattr(config, 'crop_scale_min', 0.7)
+    crop_scale_min = getattr(config, 'crop_scale_min', 0.65)
     use_heavy_aug = getattr(config, 'use_heavy_aug', False)
 
     transforms = []
 
-    # 1. Size normalization with random crop (reads from config)
+    # ── RING 1: Validator-match (always on) ──────────────────────────
+    # NATIX validator applies these exact transforms at inference.
+    # Model MUST be trained on all of them or it will fail on augmented images.
     transforms.append(
         A.RandomResizedCrop(
             size=(size, size),
@@ -85,11 +87,16 @@ def build_train_transform(
             interpolation=1,  # bilinear
         )
     )
-
-    # 2. Horizontal flip (safe for road scenes)
     transforms.append(A.HorizontalFlip(p=0.5))
+    transforms.append(A.VerticalFlip(p=0.3))        # validator: RandomVerticalFlip
+    transforms.append(A.Rotate(limit=20, p=0.4))    # validator: RandomRotation (±16.88°)
 
-    # 3. Color augmentations (mild defaults)
+    # ── RING 2: Dashcam domain robustness (always on) ────────────────
+    # JPEG compression is critical — all dashcam images go through JPEG encode.
+    # ICLR 2025: up to +20.9% on fine-grained classification.
+    transforms.append(
+        A.ImageCompression(quality_range=(65, 95), p=0.3)
+    )
     transforms.append(
         A.RandomBrightnessContrast(
             brightness_limit=0.2,
@@ -102,20 +109,17 @@ def build_train_transform(
             hue_shift_limit=5,
             sat_shift_limit=15,
             val_shift_limit=15,
-            p=0.2,
+            p=0.3,
         )
     )
 
-    # 4. Gaussian blur (optional)
     if config.use_blur:
-        transforms.append(
-            A.GaussianBlur(blur_limit=3, p=0.15)
-        )
+        transforms.append(A.GaussianBlur(blur_limit=3, p=0.15))
 
-    # 5. Dashcam-specific heavy augmentations — ONLY when explicitly enabled
+    # ── RING 3: Heavy aug gate (enable after 97%+ confirmed) ────────
+    # Adds spurious correlation prevention + domain generalization.
     if use_heavy_aug:
         transforms.append(A.MotionBlur(blur_limit=(3, 7), p=0.2))
-        transforms.append(A.ImageCompression(quality_range=(65, 95), p=0.3))
         transforms.append(
             A.RandomShadow(
                 shadow_roi=(0, 0.4, 1, 1),
@@ -123,10 +127,33 @@ def build_train_transform(
                 p=0.2,
             )
         )
+        transforms.append(
+            A.CoarseDropout(  # spurious correlation break (larger patches)
+                num_holes_range=(2, 8),
+                hole_height_range=(0.05, 0.12),
+                hole_width_range=(0.05, 0.12),
+                fill=128,  # gray, not black — avoids artificial features
+                p=0.2,
+            )
+        )
+        transforms.append(
+            A.GridDistortion(  # breaks spatial spurious correlations
+                num_steps=5,
+                distort_limit=0.2,
+                p=0.15,
+            )
+        )
+        transforms.append(
+            A.RandomFog(  # color-invariance, anti-spurious (March 2026)
+                fog_coef_range=(0.1, 0.25),
+                alpha_coef=0.1,
+                p=0.1,
+            )
+        )
         transforms.append(A.ToGray(p=0.05))
 
-    # 6. Coarse dropout (optional, gray fill)
-    if config.use_coarse_dropout:
+    # Standalone coarse dropout (smaller, gated separately)
+    if getattr(config, 'use_coarse_dropout', False) and not use_heavy_aug:
         transforms.append(
             A.CoarseDropout(
                 num_holes_range=(1, 6),
@@ -137,7 +164,7 @@ def build_train_transform(
             )
         )
 
-    # 7. Normalization and tensor conversion
+    # ── Normalize + tensor ───────────────────────────────────────────
     transforms.append(A.Normalize(mean=image_mean, std=image_std))
     transforms.append(ToTensorV2())
     

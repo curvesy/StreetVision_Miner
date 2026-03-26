@@ -136,12 +136,14 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
     print("Loading dataset...")
     ds = load_natix(config)
 
-    print(f"Dataset splits: " + str({
+    splits_info = {
         'train': len(ds['train']),
         'val_model': len(ds['val_model']),
         'val_calib': len(ds['val_calib']),
-        'test': len(ds['test']),
-    }))
+    }
+    if "test" in ds and len(ds["test"]) > 0:
+        splits_info['test'] = len(ds['test'])
+    print(f"Dataset splits: {splits_info}")
 
     # === Build model ===
     print("Building model...")
@@ -158,7 +160,8 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
     ds["train"] = ds["train"].with_transform(make_transform_fn(train_tf, "train"))
     ds["val_model"] = ds["val_model"].with_transform(make_transform_fn(eval_tf, "val"))
     ds["val_calib"] = ds["val_calib"].with_transform(make_transform_fn(eval_tf, "val"))
-    ds["test"] = ds["test"].with_transform(make_transform_fn(eval_tf, "test"))
+    if "test" in ds and len(ds["test"]) > 0:
+        ds["test"] = ds["test"].with_transform(make_transform_fn(eval_tf, "test"))
 
     # === Stage 0: Smoke Test (skip if already passed) ===
     smoke_sentinel = run_dir / "smoke_passed.json"
@@ -347,15 +350,26 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
     # === Calibration (on val_calib, NOT val_model) ===
     calibrator = None
     if config.use_calibration:
-        print("\n=== Fitting Domain-Aware Calibrator ===")
-        
-        calibrator = DomainAwareCalibrator(
-            confidence_level=0.95,
-            use_venn_abers=True,
-            use_beta=True,
-            use_platt=True,
-            use_atscp=True,
-        )
+        cal_method = getattr(config, "calibration_method", "domain_aware")
+        print(f"\n=== Fitting Calibrator ({cal_method}) ===")
+
+        if cal_method == "enhanced":
+            from .calibration import EnhancedCalibrator
+            calibrator = EnhancedCalibrator(
+                use_venn_abers=True,
+                use_beta=True,
+                use_platt=True,
+                use_atscp=True,
+                confidence_level=0.95,
+            )
+        else:
+            calibrator = DomainAwareCalibrator(
+                confidence_level=0.95,
+                use_venn_abers=True,
+                use_beta=True,
+                use_platt=True,
+                use_atscp=True,
+            )
         
         evaluator = Evaluator(model, processor, config, calibrator=calibrator)
         
@@ -363,8 +377,11 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         cal_logits, cal_labels, cal_domains = evaluator.collect_logits(ds["val_calib"])
         cal_probs = _softmax(cal_logits)[:, 1]
         
-        # Fit calibrator
-        calibrator.fit(cal_probs, cal_labels, cal_domains, cal_logits)
+        # Fit calibrator (EnhancedCalibrator doesn't take domains)
+        if cal_method == "enhanced":
+            calibrator.fit(cal_probs, cal_labels, cal_logits)
+        else:
+            calibrator.fit(cal_probs, cal_labels, cal_domains, cal_logits)
         
         # Save calibrator
         import pickle
@@ -440,24 +457,27 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         print("\nSkipping model soup (not compatible with merged Stage 2 model)")
     
     # === Final Test Evaluation (uses Evaluator._eval_at for consistency) ===
-    print("\n=== Final Test Evaluation ===")
+    if "test" in ds and len(ds["test"]) > 0:
+        print("\n=== Final Test Evaluation ===")
 
-    test_evaluator = Evaluator(model, processor, config, calibrator=calibrator)
-    test_logits, test_labels, test_domains = test_evaluator.collect_logits(ds["test"])
-    test_probs = _softmax(test_logits)[:, 1]
+        test_evaluator = Evaluator(model, processor, config, calibrator=calibrator)
+        test_logits, test_labels, test_domains = test_evaluator.collect_logits(ds["test"])
+        test_probs = _softmax(test_logits)[:, 1]
 
-    test_metrics = test_evaluator._eval_at(test_probs, test_labels, test_domains, "test")
+        test_metrics = test_evaluator._eval_at(test_probs, test_labels, test_domains, "test")
 
-    with open(run_dir / "test_metrics.json", "w") as f:
-        json.dump({k: v for k, v in test_metrics.items() if k != "slices"}, f, indent=2)
+        with open(run_dir / "test_metrics.json", "w") as f:
+            json.dump({k: v for k, v in test_metrics.items() if k != "slices"}, f, indent=2)
 
-    print(
-        f"Test: acc={test_metrics['accuracy']:.4f}, "
-        f"mcc={test_metrics['mcc']:.4f}, "
-        f"natix_acc={test_metrics['natix_accuracy']:.4f}, "
-        f"natix_mcc={test_metrics['natix_mcc']:.4f}, "
-        f"natix_reward={test_metrics['natix_reward_approx']:.4f}"
-    )
+        print(
+            f"Test: acc={test_metrics['accuracy']:.4f}, "
+            f"mcc={test_metrics['mcc']:.4f}, "
+            f"natix_acc={test_metrics['natix_accuracy']:.4f}, "
+            f"natix_mcc={test_metrics['natix_mcc']:.4f}, "
+            f"natix_reward={test_metrics['natix_reward_approx']:.4f}"
+        )
+    else:
+        print("\n=== No test split — skipping final evaluation ===")
 
     print(f"\n=== All artifacts saved to {run_dir} ===")
 
@@ -502,8 +522,9 @@ def evaluate_run(run_dir: str, split: str = "test"):
     eval_tf = build_eval_transform(processor.image_mean, processor.image_std, size)
     ds["val_model"] = ds["val_model"].with_transform(make_transform_fn(eval_tf, "val"))
     ds["val_calib"] = ds["val_calib"].with_transform(make_transform_fn(eval_tf, "val"))
-    ds["test"] = ds["test"].with_transform(make_transform_fn(eval_tf, "test"))
-    
+    if "test" in ds and len(ds["test"]) > 0:
+        ds["test"] = ds["test"].with_transform(make_transform_fn(eval_tf, "test"))
+
     # Load calibrator if available
     calibrator = None
     cal_path = run_dir / "calibrator.pkl"

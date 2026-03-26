@@ -87,16 +87,21 @@ def tag_domain(sample: dict[str, Any]) -> dict[str, str]:
         >>> tag_domain(sample)
         {'domain_type': 'synthetic'}
     """
-    # Collect all text to check
+    # Check source field first (set by attach_metadata or dataset loader)
+    source = str(sample.get("source", "")).lower()
+    if source in ("natix", "zod"):
+        return {"domain_type": "real"}
+
+    # Fall back to keyword matching for other datasets
     text_parts = []
-    
+
     # Check various possible fields
     for key in ["filename", "description", "image_id", "name", "path", "text"]:
         if key in sample and sample[key]:
             text_parts.append(str(sample[key]).lower())
-    
+
     combined_text = " ".join(text_parts)
-    
+
     return {"domain_type": infer_domain_from_text(combined_text)}
 
 
