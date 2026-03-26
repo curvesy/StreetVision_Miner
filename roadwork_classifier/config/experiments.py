@@ -77,9 +77,9 @@ EXPERIMENTS["dinov3h_simple_ft"] = replace(
     llrd_decay=0.95,
     # Pipeline
     use_ema=True,
-    ema_decay=0.999,
+    ema_decay=0.9995,
     use_calibration=True,
-    calibration_method="domain_aware",
+    calibration_method="enhanced",
     soup_strategy="none",
     tta_eval="light",
     tta_infer="auto",
@@ -139,9 +139,9 @@ EXPERIMENTS["dinov3h_final"] = replace(
     llrd_decay=0.90,
     # Pipeline
     use_ema=True,
-    ema_decay=0.9999,
+    ema_decay=0.9995,
     use_calibration=True,
-    calibration_method="domain_aware",
+    calibration_method="enhanced",
     soup_strategy="greedy",
     save_top_k=5,
     tta_eval="light",
@@ -238,11 +238,11 @@ EXPERIMENTS["dinov3h_max"] = replace(
     llrd_decay=0.90,
     # Head
     pooling="cls_mean",
-    head_dropout=0.15,
+    head_dropout=0.2,
     drop_path_rate=0.0,
     # Loss
     loss_type="weighted_ce",
-    label_smoothing=0.05,
+    label_smoothing=0.03,
     # Training
     epochs_peft=40,
     lr_peft=2e-5,
@@ -257,7 +257,7 @@ EXPERIMENTS["dinov3h_max"] = replace(
     unfreeze_last_n=0,
     # Pipeline
     use_ema=True,
-    ema_decay=0.9999,
+    ema_decay=0.9995,
     use_calibration=True,
     calibration_method="enhanced",    # NOT domain_aware
     soup_strategy="none",
@@ -265,7 +265,7 @@ EXPERIMENTS["dinov3h_max"] = replace(
     tta_infer="auto",
     # Augmentation — includes validator augmentations (Rotate+VFlip in transforms.py)
     use_heavy_aug=False,
-    crop_scale_min=0.7,
+    crop_scale_min=0.65,
     use_coarse_dropout=False,
     use_blur=True,
     mixing_mode="none",
@@ -300,7 +300,16 @@ EXPERIMENTS["dinov3h_max_dora"] = replace(
     loss_type="asl",
     asl_gamma_neg=2.0,
     asl_gamma_pos=0.0,
-    label_smoothing=0.03,
+    label_smoothing=0.02,
+    # Stochastic depth increase for Stage 2 (LipDropPath 2025)
+    drop_path_rate=0.2,
+    # EMA slightly more responsive for backbone updates
+    ema_decay=0.999,
+    # More aggressive crop + heavy aug for Stage 2
+    crop_scale_min=0.60,
+    use_heavy_aug=True,
+    # CutMix for binary classification (+0.46%, Satellite ViT 2025)
+    mixing_mode="cutmix",
     # Greedy soup for Stage 1 checkpoints
     soup_strategy="greedy",
     save_top_k=5,

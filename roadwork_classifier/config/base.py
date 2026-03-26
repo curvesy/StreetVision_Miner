@@ -533,10 +533,10 @@ class TrainConfig:
     )
 
     crop_scale_min: float = field(
-        default=0.7,
+        default=0.65,
         metadata={
             "doc": "Minimum scale for RandomResizedCrop. "
-                   "0.7=mild, 0.4=aggressive.",
+                   "0.65=research default for ViT small-data, 0.4=aggressive.",
             "valid_range": (0.1, 1.0)
         }
     )

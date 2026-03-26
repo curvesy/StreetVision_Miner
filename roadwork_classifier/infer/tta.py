@@ -246,8 +246,8 @@ def create_tta_policy(policy_name: str) -> TTAConfig:
         return TTAConfig(scales=[1.0], hflip=False)
     
     elif policy_name == "light":
-        # Original + hflip (2 views)
-        return TTAConfig(scales=[1.0], hflip=True)
+        # Validator-matched: orig + hflip + vflip = 4 views
+        return TTAConfig(scales=[1.0], hflip=True, vflip=True)
     
     elif policy_name == "full":
         # Multi-scale + hflip (6 views)

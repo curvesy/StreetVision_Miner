@@ -152,18 +152,6 @@ def build_train_transform(
         )
         transforms.append(A.ToGray(p=0.05))
 
-    # Standalone coarse dropout (smaller, gated separately)
-    if getattr(config, 'use_coarse_dropout', False) and not use_heavy_aug:
-        transforms.append(
-            A.CoarseDropout(
-                num_holes_range=(1, 6),
-                hole_height_range=(0.04, 0.08),
-                hole_width_range=(0.04, 0.08),
-                fill=128,
-                p=0.1,
-            )
-        )
-
     # ── Normalize + tensor ───────────────────────────────────────────
     transforms.append(A.Normalize(mean=image_mean, std=image_std))
     transforms.append(ToTensorV2())

@@ -33,7 +33,7 @@ torch.backends.cudnn.allow_tf32 = True
 from ..config.experiments import get_experiment
 from ..config.base import TrainConfig
 from ..data.datasets import load_natix_dataset as load_natix
-from ..data.transforms import build_train_transform, build_eval_transform, make_transform_fn
+from ..data.transforms import build_train_transform, build_eval_transform, make_transform_fn, get_transform_summary
 from ..data.metadata import tag_domain
 from ..model.registry import build_model
 from ..model.adapters import apply_adapter, save_peft_model, load_peft_model
@@ -155,6 +155,9 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         processor.image_mean, processor.image_std, size, config
     )
     eval_tf = build_eval_transform(processor.image_mean, processor.image_std, size)
+
+    # Print augmentation summary for verification
+    print(f"Train augmentations: {get_transform_summary(train_tf)}")
 
     # Apply transforms
     ds["train"] = ds["train"].with_transform(make_transform_fn(train_tf, "train"))
