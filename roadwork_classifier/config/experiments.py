@@ -227,7 +227,7 @@ EXPERIMENTS["dinov3_minimal"] = replace(
 EXPERIMENTS["dinov3h_max"] = replace(
     DINOV3_H16,
     run_name="dinov3h_max",
-    local_data_dir=None,              # Load ALL from HF hub (~8,400 images)
+    local_data_dir="clean_dataset",   # Use prepare_dataset CLI (fixes 55 mislabels)
     # Max data — no test holdout
     val_model_split=0.05,
     val_calib_split=0.05,
