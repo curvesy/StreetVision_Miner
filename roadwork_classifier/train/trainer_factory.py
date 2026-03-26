@@ -193,9 +193,14 @@ def build_trainer(
     def preprocess_logits_for_metrics(logits, labels):
         return logits.detach().cpu()
     
-    # LLRD optimizer for Stage 2 full fine-tune
+    # LLRD optimizer — apply whenever use_llrd=True and backbone is unfrozen
+    # (adapter_method="none" means full FT from epoch 1, needs LLRD too)
     optimizers = (None, None)  # default: let Trainer build optimizer + scheduler
-    if getattr(config, "use_llrd", False) and stage == "partial":
+    has_unfrozen_backbone = (
+        config.adapter_method == "none"  # full FT — backbone always unfrozen
+        or stage == "partial"            # Stage 2 — backbone unfrozen after merge
+    )
+    if getattr(config, "use_llrd", False) and has_unfrozen_backbone:
         param_groups = _build_llrd_param_groups(
             model, learning_rate, config.llrd_decay, config.weight_decay
         )
