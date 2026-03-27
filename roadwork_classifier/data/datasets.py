@@ -79,11 +79,14 @@ def load_natix_dataset(config: TrainConfig) -> DatasetDict:
     if config.use_zod:
         ds = _merge_zod(ds, config)
     
+    # Attach source metadata so tag_domain() correctly identifies natix as "real"
+    ds = attach_metadata(ds, source="natix")
+
     # Save split manifest for reproducibility
     from .splits import save_split_manifest
     output_dir = Path(config.output_root) / config.run_name
     save_split_manifest(ds, str(output_dir))
-    
+
     return ds
 
 
