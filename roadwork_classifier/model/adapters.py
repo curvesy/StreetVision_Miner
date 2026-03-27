@@ -184,12 +184,12 @@ def save_peft_model(model: DINOv3Classifier, path: str | Path) -> None:
     adapter_path = path / "backbone_adapter"
     model.backbone.save_pretrained(adapter_path)
     
-    # Save classifier head separately
+    # Save classifier head + attn_pool separately
     head_path = path / "classifier_head.pt"
-    torch.save(
-        {"classifier": model.classifier.state_dict()},
-        head_path,
-    )
+    state = {"classifier": model.classifier.state_dict()}
+    if hasattr(model, "attn_pool"):
+        state["attn_pool"] = model.attn_pool.state_dict()
+    torch.save(state, head_path)
     
     print(f"Saved PEFT model to {path}")
 
@@ -217,10 +217,12 @@ def load_peft_model(
     adapter_path = path / "backbone_adapter"
     model.backbone = PeftModel.from_pretrained(model.backbone, adapter_path)
     
-    # Load classifier head
+    # Load classifier head + attn_pool
     head_path = path / "classifier_head.pt"
     head_state = torch.load(head_path, weights_only=True)
     model.classifier.load_state_dict(head_state["classifier"])
+    if "attn_pool" in head_state and hasattr(model, "attn_pool"):
+        model.attn_pool.load_state_dict(head_state["attn_pool"])
     
     # Merge adapters for zero-overhead inference
     if merge:
