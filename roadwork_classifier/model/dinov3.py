@@ -50,8 +50,15 @@ class DINOv3Classifier(nn.Module):
         self.pooling: Literal["cls", "mean", "cls_mean"] = getattr(config, "pooling", "cls")
         
         # Load backbone with bfloat16 for memory efficiency
+        # Wire drop_path_rate from config to backbone (affects dinov3h_final, dinov3h_max_dora)
+        from transformers import AutoConfig
+        backbone_config = AutoConfig.from_pretrained(config.model_name)
+        drop_path = getattr(config, "drop_path_rate", 0.0)
+        if drop_path > 0.0 and hasattr(backbone_config, "drop_path_rate"):
+            backbone_config.drop_path_rate = drop_path
         self.backbone = AutoModel.from_pretrained(
             config.model_name,
+            config=backbone_config,
             dtype=torch.bfloat16,
         )
         

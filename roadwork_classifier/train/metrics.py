@@ -2,7 +2,7 @@
 Metrics computation with threshold sweep and per-slice analysis.
 
 2026 best practices:
-- Threshold sweep on balanced_accuracy (not accuracy) for imbalanced data
+- Threshold sweep on MCC (consistent with checkpoint selection metric)
 - MCC as primary metric (robust to class imbalance)
 - Per-slice metrics for domain analysis (real vs synthetic)
 - AUROC for ranking quality
@@ -28,12 +28,12 @@ def _softmax(logits):
 def compute_metrics(eval_pred, threshold_sweep=True):
     """Compute metrics for HF Trainer.
     
-    Performs threshold sweep on balanced_accuracy to find optimal threshold,
+    Performs threshold sweep on MCC to find optimal threshold,
     then computes all metrics at that threshold.
-    
+
     Args:
         eval_pred: (logits, labels) tuple from Trainer
-        threshold_sweep: If True, sweep thresholds 0.05-0.95 on balanced_accuracy
+        threshold_sweep: If True, sweep thresholds 0.05-0.95 on MCC
         
     Returns:
         Dict of metrics for HF Trainer logging
@@ -49,25 +49,24 @@ def compute_metrics(eval_pred, threshold_sweep=True):
     
     labels = labels.flatten()
     
-    # Threshold sweep on balanced_accuracy (best practice for imbalanced data)
+    # Threshold sweep on MCC (consistent with metric_for_best_model="eval_mcc")
     if threshold_sweep:
-        best_threshold, best_bal_acc = 0.5, 0.0
+        best_threshold, best_mcc_sweep = 0.5, -1.0
         for t in np.arange(0.05, 0.95, 0.01):
             preds = (probs > t).astype(int)
-            bal_acc = balanced_accuracy_score(labels, preds)
-            if bal_acc > best_bal_acc:
-                best_bal_acc = bal_acc
+            mcc_val = matthews_corrcoef(labels, preds)
+            if mcc_val > best_mcc_sweep:
+                best_mcc_sweep = mcc_val
                 best_threshold = t
     else:
         best_threshold = 0.5
-        best_bal_acc = balanced_accuracy_score(labels, (probs > 0.5).astype(int))
     
     # Compute metrics at best threshold
     preds = (probs > best_threshold).astype(int)
     
     # Primary metrics
     acc = accuracy_score(labels, preds)
-    bal_acc = best_bal_acc
+    bal_acc = balanced_accuracy_score(labels, preds)
     mcc = matthews_corrcoef(labels, preds)
     
     # Precision/recall/F1

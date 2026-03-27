@@ -182,13 +182,13 @@ class Evaluator:
         Returns:
             Metrics dictionary
         """
-        # Find best threshold on balanced_accuracy
-        best_t, best_bal = 0.5, 0.0
+        # Find best threshold on MCC (consistent with metric_for_best_model="eval_mcc")
+        best_t, best_mcc_val = 0.5, -1.0
         for t in np.arange(0.05, 0.95, 0.01):
             preds = (probs > t).astype(int)
-            bal = balanced_accuracy_score(labels, preds)
-            if bal > best_bal:
-                best_bal = bal
+            mcc_val = matthews_corrcoef(labels, preds)
+            if mcc_val > best_mcc_val:
+                best_mcc_val = mcc_val
                 best_t = t
 
         # Compute metrics at best threshold
@@ -201,7 +201,7 @@ class Evaluator:
             "name": name,
             "threshold": float(best_t),
             "accuracy": float(accuracy_score(labels, preds)),
-            "balanced_accuracy": float(best_bal),
+            "balanced_accuracy": float(balanced_accuracy_score(labels, preds)),
             "mcc": float(matthews_corrcoef(labels, preds)),
             "precision": float(p),
             "recall": float(r),

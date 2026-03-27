@@ -554,9 +554,10 @@ class TrainConfig:
     )
     
     ema_decay: float = field(
-        default=0.9999,
+        default=0.9995,
         metadata={
-            "doc": "EMA decay rate. Higher = smoother but slower adaptation.",
+            "doc": "EMA decay rate. Higher = smoother but slower adaptation. "
+                   "0.9995 converges in ~1386 steps; 0.9999 needs ~10k steps.",
             "valid_range": (0.9, 0.99999)
         }
     )

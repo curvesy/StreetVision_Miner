@@ -57,8 +57,10 @@ EXPERIMENTS["dinov3h_simple_ft"] = replace(
     pooling="cls_mean",
     head_dropout=0.1,
     drop_path_rate=0.0,
-    # Loss — weighted CE to handle 61% positive bias with ZOD
-    loss_type="weighted_ce",
+    # Loss — ASL (weighted_ce was backwards: punished FP 4x > FN → threshold 0.91)
+    loss_type="asl",
+    asl_gamma_neg=2.0,
+    asl_gamma_pos=0.0,
     label_smoothing=0.05,
     # Training — simple, proven
     epochs_peft=30,
