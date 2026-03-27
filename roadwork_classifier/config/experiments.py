@@ -240,12 +240,14 @@ EXPERIMENTS["dinov3h_max"] = replace(
     pooling="cls_mean",
     head_dropout=0.2,
     drop_path_rate=0.0,
-    # Loss
-    loss_type="weighted_ce",
-    label_smoothing=0.03,
+    # Loss — ASL (weighted_ce was backwards: punished FP 4x > FN → threshold 0.91)
+    loss_type="asl",
+    asl_gamma_neg=2.0,               # consistent with dinov3h_max_dora; 4.0 too aggressive
+    asl_gamma_pos=0.0,               # don't down-weight majority class
+    label_smoothing=0.03,            # ignored by ASL (timm eps=0.1 IS smoothing), harmless
     # Training
     epochs_peft=40,
-    lr_peft=2e-5,
+    lr_peft=5e-5,                    # was 2e-5; LLRD gives deepest layers ~1.5e-6 (safe)
     batch_size=16,
     grad_accum=2,                     # effective batch = 32
     warmup_ratio=0.05,
@@ -275,7 +277,7 @@ EXPERIMENTS["dinov3h_max"] = replace(
     torch_compile=False,
     gradient_checkpointing=False,
     bf16=True,
-    early_stopping=10,
+    early_stopping=20,               # ASL changes loss landscape; needs ~15 epochs to restructure
 )
 
 # -----------------------------------------------------------------------------

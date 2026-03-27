@@ -62,17 +62,23 @@ class DINOv3Classifier(nn.Module):
         # Get hidden size (1024 for ViT-L, 768 for ViT-B)
         hidden_size = self.backbone.config.hidden_size
         
+        # Attention pooling: learned weighted average of patch tokens
+        self.attn_pool = nn.Linear(hidden_size, 1)
+
         # Determine head input size based on pooling
         if self.pooling == "cls_mean":
             head_dim = hidden_size * 2
         else:
             head_dim = hidden_size
-        
-        # Classification head: LayerNorm -> Dropout -> Linear
+
+        # Classification head: 2-layer MLP with GELU bottleneck
         self.classifier = nn.Sequential(
             nn.LayerNorm(head_dim),
+            nn.Linear(head_dim, 256),
+            nn.GELU(),
+            nn.LayerNorm(256),
             nn.Dropout(p=config.head_dropout),
-            nn.Linear(head_dim, config.num_labels),
+            nn.Linear(256, config.num_labels),
         )
     
     def gradient_checkpointing_enable(self, gradient_checkpointing_kwargs=None):
@@ -110,15 +116,20 @@ class DINOv3Classifier(nn.Module):
                 pooled = outputs.last_hidden_state[:, 0]
                 
         elif self.pooling == "mean":
-            # Skip CLS (idx 0) + register tokens → patch tokens start after
+            # Attention-weighted pooling of patch tokens
             patch_tokens = outputs.last_hidden_state[:, 1 + self.num_registers :]
-            pooled = patch_tokens.mean(dim=1)
-            
+            attn_scores = self.attn_pool(patch_tokens)
+            attn_weights = torch.softmax(attn_scores, dim=1)
+            pooled = (attn_weights * patch_tokens).sum(1)
+
         elif self.pooling == "cls_mean":
-            # CLS token + mean of patches
+            # CLS token + attention-pooled patches
             cls_token = outputs.last_hidden_state[:, 0]
             patch_tokens = outputs.last_hidden_state[:, 1 + self.num_registers :]
-            pooled = torch.cat([cls_token, patch_tokens.mean(dim=1)], dim=-1)
+            attn_scores = self.attn_pool(patch_tokens)           # [B, N, 1]
+            attn_weights = torch.softmax(attn_scores, dim=1)     # [B, N, 1]
+            attn_pooled = (attn_weights * patch_tokens).sum(1)   # [B, D]
+            pooled = torch.cat([cls_token, attn_pooled], dim=-1) # [B, 2*D]
             
         else:
             raise ValueError(f"Unknown pooling: {self.pooling}")

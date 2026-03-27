@@ -277,8 +277,12 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
             print("Starting training from scratch...")
         trainer.train(resume_from_checkpoint=resume_ckpt)
 
-        save_peft_model(model, str(run_dir / "stage1_best"))
-        print(f"Model saved to {run_dir / 'stage1_best'}")
+        if config.adapter_method != "none":
+            save_peft_model(model, str(run_dir / "stage1_best"))
+            print(f"PEFT model saved to {run_dir / 'stage1_best'}")
+        else:
+            _save_full_model(model, run_dir / "stage1_best")
+            print(f"Full FT model saved to {run_dir / 'stage1_best'}")
 
         val_metrics = trainer.evaluate(eval_dataset=ds["val_model"])
         with open(run_dir / "val_metrics_stage1.json", "w") as f:
@@ -297,8 +301,11 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         print("Stage 1 already complete — loading saved model.")
         processor, model = build_model(config)
         need_stage2 = (config.epochs_partial > 0 and config.unfreeze_last_n != 0)
-        # Keep PEFT wrapper if Stage 2 needs to train; merge otherwise
-        model = load_peft_model(model, str(run_dir / "stage1_best"), merge=not need_stage2)
+        if config.adapter_method != "none":
+            # Keep PEFT wrapper if Stage 2 needs to train; merge otherwise
+            model = load_peft_model(model, str(run_dir / "stage1_best"), merge=not need_stage2)
+        else:
+            _load_full_model(model, run_dir / "stage1_best")
 
     # === Stage 2: Partial Unfreeze (optional) ===
     stage2_sentinel = run_dir / "stage2_complete.json"
@@ -512,7 +519,10 @@ def evaluate_run(run_dir: str, split: str = "test"):
         model = load_peft_model(model, str(run_dir / "soup"))
     elif (run_dir / "stage1_best").exists():
         print(f"Loading Stage 1 model")
-        model = load_peft_model(model, str(run_dir / "stage1_best"))
+        if (run_dir / "stage1_best" / "backbone_adapter" / "adapter_config.json").exists():
+            model = load_peft_model(model, str(run_dir / "stage1_best"))
+        else:
+            _load_full_model(model, run_dir / "stage1_best")
     else:
         raise FileNotFoundError(f"No saved model found in {run_dir}")
     
