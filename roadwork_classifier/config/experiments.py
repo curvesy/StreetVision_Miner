@@ -423,7 +423,9 @@ EXPERIMENTS["dinov3h_apex"] = replace(
     # --- Infrastructure ---
     torch_compile=False,
     bf16=True,
-    early_stopping=20,
+    # dinov3h_max plateaued at epoch 10 of 27. Patience=12 avoids waste
+    # while allowing cosine LR recovery dips (too short = false stop)
+    early_stopping=12,
 )
 
 # -----------------------------------------------------------------------------
@@ -505,19 +507,31 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     # --- Infrastructure ---
     torch_compile=False,
     bf16=True,
-    early_stopping=20,
+    early_stopping=12,
 )
 
 # -----------------------------------------------------------------------------
-# 11. APEX 448: Fallback if 518px exceeds VRAM on your GPU
-#     Same as dinov3h_apex but at 448px (fits ~24GB GPUs)
+# 11. APEX 384: VRAM fallback for 24GB GPUs (RTX 4090 / 3090)
+#     Same as dinov3h_apex but at 384px native DINOv3 resolution
+# -----------------------------------------------------------------------------
+EXPERIMENTS["dinov3h_apex_384"] = replace(
+    EXPERIMENTS["dinov3h_apex"],
+    run_name="dinov3h_apex_384",
+    image_size=384,                    # DINOv3 native 384px tier
+    batch_size=8,
+    grad_accum=4,                      # effective batch = 32
+)
+
+# -----------------------------------------------------------------------------
+# 12. APEX 448: Mid-tier VRAM fallback (~32GB GPUs)
+#     448px is NOT a DINOv3 native resolution but interpolation works fine
 # -----------------------------------------------------------------------------
 EXPERIMENTS["dinov3h_apex_448"] = replace(
     EXPERIMENTS["dinov3h_apex"],
     run_name="dinov3h_apex_448",
-    image_size=384,                    # DINOv3 native 384px tier
-    batch_size=8,
-    grad_accum=4,                      # effective batch = 32
+    image_size=448,                    # Non-native but good tradeoff
+    batch_size=6,
+    grad_accum=6,                      # effective batch = 36
 )
 
 
