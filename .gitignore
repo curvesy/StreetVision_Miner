@@ -6,7 +6,7 @@ __pycache__/
 *.egg-info/
 
 # Training artifacts (too large for GitHub)
-runs/
+#runs/
 *.safetensors
 *.pt
 *.bin

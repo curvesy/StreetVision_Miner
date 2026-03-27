@@ -1,0 +1,25 @@
+{
+  "passed": true,
+  "metrics": {
+    "eval_loss": 0.008190808817744255,
+    "eval_accuracy": 0.9009584664536742,
+    "eval_balanced_accuracy": 0.7831772053083528,
+    "eval_mcc": 0.6581792467291129,
+    "eval_precision": 0.9077490774907749,
+    "eval_recall": 0.9761904761904762,
+    "eval_f1": 0.9407265774378585,
+    "eval_auroc": 0.9149427530575072,
+    "eval_best_threshold": 0.49000000000000005,
+    "eval_natix_accuracy": 0.9009584664536742,
+    "eval_natix_mcc": 0.6581792467291129,
+    "eval_natix_reward_approx": 0.4737655119405233,
+    "eval_tp": 246,
+    "eval_tn": 36,
+    "eval_fp": 25,
+    "eval_fn": 6,
+    "eval_runtime": 6.0523,
+    "eval_samples_per_second": 51.716,
+    "eval_steps_per_second": 1.652,
+    "epoch": 1.0
+  }
+}
