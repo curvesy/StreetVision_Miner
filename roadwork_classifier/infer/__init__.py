@@ -9,6 +9,7 @@ Provides:
 
 from .tta import TTAConfig, ClassificationTTA
 from .predict import predict, predict_batch, RoadworkClassifier
+from .ensemble import EnsembleClassifier
 
 __all__ = [
     "TTAConfig",
@@ -16,4 +17,5 @@ __all__ = [
     "predict",
     "predict_batch",
     "RoadworkClassifier",
+    "EnsembleClassifier",
 ]

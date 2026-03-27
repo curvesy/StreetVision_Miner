@@ -34,7 +34,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from .backbones import DINOV3_H16
+from .backbones import CRADIOV4_H, DINOV3_H16
 from .base import TrainConfig
 
 # =============================================================================
@@ -329,6 +329,195 @@ EXPERIMENTS["dinov3h_max_518"] = replace(
     batch_size=4,
     grad_accum=8,                     # effective batch = 32
     gradient_checkpointing=True,      # Needed for 518px VRAM
+)
+
+
+# -----------------------------------------------------------------------------
+# 9. APEX: Research-optimal run (2026 SOTA)
+#    LoRA r64 all-linear (arxiv 2603.17782: r64 >> r16 by +6pp)
+#    518px native (DINOv3 pretrained at 518)
+#    CutMix + heavy aug + label_smoothing=0.01 (NOBLE paper 2603.06492)
+#    Uniform soup (arxiv 2603.02181: uniform > greedy on same-run ckpts)
+#    EMA decay=0.999 (scaled to effective batch 32)
+#    Target: 96-98% NATIX accuracy
+# -----------------------------------------------------------------------------
+EXPERIMENTS["dinov3h_apex"] = replace(
+    DINOV3_H16,
+    run_name="dinov3h_apex",
+    local_data_dir="clean_dataset",
+
+    # --- PEFT: LoRA r64 all-linear ---
+    # arxiv 2603.17782: QLoRA r64 all-linear = 83.16% on 2160 images
+    # DoRA r64 = 83.14% but 2x slower. LoRA wins at high rank.
+    # "all-linear" = +3pp over q_proj only
+    adapter_method="lora",
+    lora_r=64,
+    lora_alpha=128,                    # 2x rank (standard)
+    lora_dropout=0.05,
+    target_modules="all-linear",       # ALL linear layers, not just attention
+    use_rslora=True,                   # Essential at r>=16, critical at r=64
+
+    # --- Resolution: DINOv3 native 518px ---
+    # 1050 tokens vs 196 at 224px = 5.4x more spatial information
+    # Roadwork cones/barriers/workers become clearly visible
+    image_size=518,
+    gradient_checkpointing=True,       # Mandatory at 518px ViT-H
+
+    # --- Head ---
+    pooling="cls_mean",                # CLS + mean patch tokens (2x hidden_size)
+    head_dropout=0.15,
+    drop_path_rate=0.1,                # Stochastic depth (active in Stage 2)
+
+    # --- Loss ---
+    # NOBLE paper (2603.06492): CutMix + label_smoothing = double regularization
+    # ASL eps=0.1 already smooths; keep label_smoothing minimal
+    loss_type="asl",
+    asl_gamma_neg=2.0,                 # Balanced for ~80/20 split
+    asl_gamma_pos=0.0,
+    label_smoothing=0.01,              # NOT 0.03 when CutMix is active
+
+    # --- Stage 1: LoRA adapter training (80 epochs, PEFT is cheap) ---
+    epochs_peft=80,
+    lr_peft=1e-4,
+    batch_size=4,                      # 518px ViT-H needs small batch
+    grad_accum=8,                      # effective batch = 32
+    warmup_ratio=0.05,
+    weight_decay=0.05,
+    lr_scheduler="cosine",
+    grad_clip=1.0,
+
+    # --- Stage 2: Full FT after LoRA merge (conservative) ---
+    # 313 val images + high LR = overfit fast. Keep short and low LR.
+    epochs_partial=12,
+    unfreeze_last_n=-1,                # All blocks
+    lr_partial=8e-6,                   # Conservative (not 3e-5)
+    use_llrd=True,
+    llrd_decay=0.85,                   # Aggressive per-layer decay
+
+    # --- Augmentation ---
+    mixing_mode="cutmix",              # Soft label mixing (MediAug 2025: +2%)
+    use_heavy_aug=True,                # MotionBlur, Shadow, CoarseDropout, Fog
+    crop_scale_min=0.60,               # Aggressive crop
+    use_coarse_dropout=True,
+    use_blur=True,
+
+    # --- Anti-overfitting pipeline ---
+    # EMA: decay=0.999 scaled to effective batch 32 (NeurIPS 2023 formula)
+    use_ema=True,
+    ema_decay=0.999,                   # NOT 0.9995 at batch 32
+    # Soup: uniform > greedy on same-run checkpoints (arxiv 2603.02181)
+    soup_strategy="uniform",
+    save_top_k=8,                      # More ingredients = more stable soup
+
+    # --- Calibration + TTA ---
+    use_calibration=True,
+    calibration_method="enhanced",     # Venn-ABERS + Beta + Platt + ATS-CP
+    tta_eval="light",                  # orig + hflip during training eval
+    tta_infer="auto",                  # Full TTA only on uncertain samples
+
+    # --- Data splits ---
+    val_model_split=0.05,
+    val_calib_split=0.05,
+    test_split=0.10,                   # 10% held out for honest reporting
+
+    # --- Infrastructure ---
+    torch_compile=False,
+    bf16=True,
+    early_stopping=20,
+)
+
+# -----------------------------------------------------------------------------
+# 10. C-RADIOv4-H APEX: Complementary backbone for ensemble
+#     C-RADIOv4 = SigLIP2 + DINOv3 + SAM3 distilled into one ViT (NVIDIA 2026)
+#     Orthogonal errors to DINOv3 → strong ensemble
+#     Same LoRA r64 all-linear strategy
+#     Target: 96-97% standalone, 98-99% in ensemble with dinov3h_apex
+# -----------------------------------------------------------------------------
+EXPERIMENTS["cradiov4h_apex"] = replace(
+    CRADIOV4_H,
+    run_name="cradiov4h_apex",
+    local_data_dir="clean_dataset",
+
+    # --- PEFT: Same r64 all-linear strategy ---
+    adapter_method="lora",
+    lora_r=64,
+    lora_alpha=128,
+    lora_dropout=0.05,
+    target_modules="all-linear",
+    use_rslora=True,
+
+    # --- Resolution: C-RADIOv4 native 432px ---
+    image_size=432,
+    gradient_checkpointing=True,
+
+    # --- Head ---
+    pooling="cls_mean",
+    head_dropout=0.15,
+    drop_path_rate=0.1,
+
+    # --- Loss ---
+    loss_type="asl",
+    asl_gamma_neg=2.0,
+    asl_gamma_pos=0.0,
+    label_smoothing=0.01,
+
+    # --- Stage 1: LoRA (80 epochs) ---
+    epochs_peft=80,
+    lr_peft=1e-4,
+    batch_size=6,                      # 432px fits slightly larger batch
+    grad_accum=6,                      # effective batch = 36
+    warmup_ratio=0.05,
+    weight_decay=0.05,
+    lr_scheduler="cosine",
+    grad_clip=1.0,
+
+    # --- Stage 2: Full FT after merge ---
+    epochs_partial=12,
+    unfreeze_last_n=-1,
+    lr_partial=8e-6,
+    use_llrd=True,
+    llrd_decay=0.85,
+
+    # --- Augmentation ---
+    mixing_mode="cutmix",
+    use_heavy_aug=True,
+    crop_scale_min=0.60,
+    use_coarse_dropout=True,
+    use_blur=True,
+
+    # --- Pipeline ---
+    use_ema=True,
+    ema_decay=0.999,
+    soup_strategy="uniform",
+    save_top_k=8,
+
+    # --- Calibration + TTA ---
+    use_calibration=True,
+    calibration_method="enhanced",
+    tta_eval="light",
+    tta_infer="auto",
+
+    # --- Data splits ---
+    val_model_split=0.05,
+    val_calib_split=0.05,
+    test_split=0.10,
+
+    # --- Infrastructure ---
+    torch_compile=False,
+    bf16=True,
+    early_stopping=20,
+)
+
+# -----------------------------------------------------------------------------
+# 11. APEX 448: Fallback if 518px exceeds VRAM on your GPU
+#     Same as dinov3h_apex but at 448px (fits ~24GB GPUs)
+# -----------------------------------------------------------------------------
+EXPERIMENTS["dinov3h_apex_448"] = replace(
+    EXPERIMENTS["dinov3h_apex"],
+    run_name="dinov3h_apex_448",
+    image_size=384,                    # DINOv3 native 384px tier
+    batch_size=8,
+    grad_accum=4,                      # effective batch = 32
 )
 
 

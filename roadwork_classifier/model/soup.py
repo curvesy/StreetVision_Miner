@@ -5,9 +5,10 @@ Model soup averages weights from multiple trained checkpoints.
 Often improves accuracy without additional training.
 
 Supports:
-    - Uniform soup: simple average of all checkpoints
-    - Greedy soup: iteratively add only if validation improves
-    - PEFT-aware soup: handles adapter weights and classifier head
+    - Uniform soup (full model): simple average of full state dicts
+    - Greedy soup (full model): iteratively add only if validation improves
+    - Uniform soup (PEFT): handles adapter weights and classifier head separately
+    - Greedy soup (PEFT): PEFT-aware greedy averaging
 """
 
 from __future__ import annotations
@@ -49,6 +50,123 @@ def load_adapter_weights(checkpoint_dir: str | Path) -> dict[str, torch.Tensor]:
         return torch.load(str(bin_path), map_location="cpu", weights_only=True)
     else:
         raise FileNotFoundError(f"No adapter weights found in {adapter_dir}")
+
+
+def load_full_checkpoint(checkpoint_dir: str | Path) -> dict[str, torch.Tensor]:
+    """Load full model checkpoint, auto-detecting safetensors vs bin format.
+
+    Args:
+        checkpoint_dir: Directory containing model weights
+
+    Returns:
+        Full model state dict
+    """
+    checkpoint_dir = Path(checkpoint_dir)
+
+    # Try safetensors first
+    st_path = checkpoint_dir / "model.safetensors"
+    bin_path = checkpoint_dir / "pytorch_model.bin"
+
+    if st_path.exists():
+        import safetensors.torch
+        return safetensors.torch.load_file(str(st_path), device="cpu")
+    elif bin_path.exists():
+        return torch.load(str(bin_path), map_location="cpu", weights_only=True)
+    else:
+        raise FileNotFoundError(
+            f"No model weights found in {checkpoint_dir}. "
+            f"Looked for model.safetensors and pytorch_model.bin"
+        )
+
+
+def uniform_soup_full(
+    model: DINOv3Classifier,
+    checkpoint_dirs: list[str | Path],
+) -> None:
+    """Full-model uniform soup: average ALL weights across checkpoints.
+
+    For non-PEFT (full fine-tuning) runs where the entire model state is saved.
+
+    Args:
+        model: Model to load averaged weights into
+        checkpoint_dirs: List of checkpoint directories
+    """
+    if len(checkpoint_dirs) < 2:
+        raise ValueError(f"Need at least 2 checkpoints for soup, got {len(checkpoint_dirs)}")
+
+    # Load and accumulate
+    first_sd = load_full_checkpoint(checkpoint_dirs[0])
+    soup = {k: v.clone().float() for k, v in first_sd.items()}
+
+    for ckpt_dir in checkpoint_dirs[1:]:
+        sd = load_full_checkpoint(ckpt_dir)
+        for k in soup:
+            if k in sd:
+                soup[k] += sd[k].float()
+
+    # Average
+    n = len(checkpoint_dirs)
+    for k in soup:
+        soup[k] /= n
+
+    # Load into model
+    model.load_state_dict(soup, strict=False)
+    print(f"Uniform full-model soup: averaged {n} checkpoints")
+
+
+def greedy_soup_full(
+    model: DINOv3Classifier,
+    checkpoint_dirs: list[str | Path],
+    val_fn,
+) -> list[str | Path]:
+    """Full-model greedy soup: iteratively add checkpoints if val improves.
+
+    Args:
+        model: Model to load averaged weights into
+        checkpoint_dirs: List of checkpoint directories
+        val_fn: Function(model) -> float (higher is better)
+
+    Returns:
+        List of checkpoint dirs included in final soup
+    """
+    if not checkpoint_dirs:
+        return []
+
+    best_val = -float("inf")
+    included = []
+    soup_weights: dict[str, torch.Tensor] | None = None
+
+    print(f"Starting greedy full-model soup with {len(checkpoint_dirs)} checkpoints...")
+
+    for ckpt_dir in checkpoint_dirs:
+        sd = load_full_checkpoint(ckpt_dir)
+        weights = {k: v.clone().float() for k, v in sd.items()}
+
+        if soup_weights is None:
+            soup_weights = weights
+            model.load_state_dict(weights, strict=False)
+            best_val = val_fn(model)
+            included.append(ckpt_dir)
+            print(f"  Initial: {Path(ckpt_dir).name} -> {best_val:.4f}")
+        else:
+            trial = {
+                k: (soup_weights[k] * len(included) + weights[k]) / (len(included) + 1)
+                for k in soup_weights
+            }
+            model.load_state_dict(trial, strict=False)
+            score = val_fn(model)
+
+            if score > best_val:
+                best_val = score
+                soup_weights = trial
+                included.append(ckpt_dir)
+                print(f"  Added: {Path(ckpt_dir).name} -> {score:.4f} (improved)")
+            else:
+                model.load_state_dict(soup_weights, strict=False)
+                print(f"  Skipped: {Path(ckpt_dir).name} -> {score:.4f} (worse)")
+
+    print(f"Greedy full-model soup: included {len(included)}/{len(checkpoint_dirs)}")
+    return included
 
 
 def uniform_soup_peft(
