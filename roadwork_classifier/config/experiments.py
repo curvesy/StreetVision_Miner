@@ -418,9 +418,10 @@ EXPERIMENTS["dinov3h_apex"] = replace(
     test_split=0.10,                   # 10% held out for honest reporting
 
     # --- Infrastructure ---
-    # torch.compile gives ~20% speedup on A6000/H100. suppress_errors=True
-    # in run.py means it falls back to eager silently if inductor hits a bug.
-    torch_compile=True,
+    # torch_compile=False: PEFT LoRA r64 all-linear + DINOv3 embeddings
+    # triggers inductor crash (PyTorch #148072). With suppress_errors it
+    # silently falls back to eager but wastes 15-20% on failed compile attempts.
+    torch_compile=False,
     bf16=True,
     # dinov3h_max plateaued at epoch 10 of 27. Patience=12 avoids waste
     # while allowing cosine LR recovery dips (too short = false stop)
@@ -502,7 +503,7 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     test_split=0.10,
 
     # --- Infrastructure ---
-    torch_compile=True,
+    torch_compile=False,
     bf16=True,
     early_stopping=12,
 )

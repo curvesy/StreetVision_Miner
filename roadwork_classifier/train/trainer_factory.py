@@ -164,6 +164,7 @@ def build_trainer(
         
         # Misc
         remove_unused_columns=False,
+        label_names=[],  # Transformers 5.3 nested_concat crashes on 1D labels during eval
         report_to=config.report_to,
         
         # Disable some defaults for cleaner logs
