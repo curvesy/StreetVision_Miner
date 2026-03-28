@@ -1,0 +1,57 @@
+{
+  "_version": "1.0",
+  "splits": {
+    "train": {
+      "num_samples": 4500,
+      "label_counts": {
+        "0": 878,
+        "1": 3622
+      },
+      "source_counts": {
+        "natix": 4500
+      },
+      "domain_counts": {
+        "real": 4500
+      }
+    },
+    "val_model": {
+      "num_samples": 250,
+      "label_counts": {
+        "0": 49,
+        "1": 201
+      },
+      "source_counts": {
+        "natix": 250
+      },
+      "domain_counts": {
+        "real": 250
+      }
+    },
+    "val_calib": {
+      "num_samples": 250,
+      "label_counts": {
+        "0": 49,
+        "1": 201
+      },
+      "source_counts": {
+        "natix": 250
+      },
+      "domain_counts": {
+        "real": 250
+      }
+    },
+    "test": {
+      "num_samples": 1251,
+      "label_counts": {
+        "0": 244,
+        "1": 1007
+      },
+      "source_counts": {
+        "natix": 1251
+      },
+      "domain_counts": {
+        "real": 1251
+      }
+    }
+  }
+}

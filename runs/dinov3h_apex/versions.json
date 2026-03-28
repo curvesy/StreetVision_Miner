@@ -1,6 +1,6 @@
 {
-  "torch": "2.10.0+cu128",
-  "transformers": "5.3.0",
-  "peft": "0.18.1",
-  "datasets": "4.8.3"
+  "torch": "2.6.0+cu124",
+  "transformers": "4.57.3",
+  "peft": "0.18.0",
+  "datasets": "4.4.2"
 }
