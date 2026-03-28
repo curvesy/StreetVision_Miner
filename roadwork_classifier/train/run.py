@@ -30,6 +30,12 @@ from torch.utils.data import DataLoader
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
 
+# If torch.compile/inductor hits an internal bug (e.g. PEFT + DINOv3 embeddings),
+# fall back to eager mode instead of crashing the entire run.
+# This is PyTorch's official recommendation for production training.
+import torch._dynamo
+torch._dynamo.config.suppress_errors = True
+
 from ..config.experiments import get_experiment
 from ..config.base import TrainConfig
 from ..data.datasets import load_natix_dataset as load_natix
@@ -80,7 +86,7 @@ def _check_smoke_passed(metrics: dict, config: TrainConfig, model) -> bool:
         (any(p.requires_grad for p in model.classifier.parameters()),
          "Classifier head not trainable"),
         (config.num_labels == 2, "Wrong num_labels"),
-        (config.loss_type in ("focal", "asl", "ce", "weighted_ce"), "Unknown loss_type"),
+        (config.loss_type in ("focal", "asl", "ce", "weighted_ce", "poly"), "Unknown loss_type"),
     ]
     
     for passed, msg in checks:
@@ -180,6 +186,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
             config,
             epochs_peft=config.epochs_smoke,
             torch_compile=False,
+            gradient_checkpointing=False,
             run_name=f"{config.run_name}_smoke",
         )
 

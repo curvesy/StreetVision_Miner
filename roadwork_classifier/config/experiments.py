@@ -300,10 +300,8 @@ EXPERIMENTS["dinov3h_max_dora"] = replace(
     epochs_partial=20,
     unfreeze_last_n=-1,
     lr_partial=3e-5,
-    # ASL for better imbalance handling
-    loss_type="asl",
-    asl_gamma_neg=2.0,
-    asl_gamma_pos=0.0,
+    # PolyLoss — handles CutMix soft labels natively (ASL crashes on soft labels)
+    loss_type="poly",
     label_smoothing=0.02,
     # Stochastic depth increase for Stage 2 (LipDropPath 2025)
     drop_path_rate=0.2,
