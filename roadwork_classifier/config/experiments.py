@@ -418,7 +418,9 @@ EXPERIMENTS["dinov3h_apex"] = replace(
     test_split=0.10,                   # 10% held out for honest reporting
 
     # --- Infrastructure ---
-    torch_compile=False,
+    # torch.compile gives ~20% speedup on A6000/H100. suppress_errors=True
+    # in run.py means it falls back to eager silently if inductor hits a bug.
+    torch_compile=True,
     bf16=True,
     # dinov3h_max plateaued at epoch 10 of 27. Patience=12 avoids waste
     # while allowing cosine LR recovery dips (too short = false stop)
@@ -500,7 +502,7 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     test_split=0.10,
 
     # --- Infrastructure ---
-    torch_compile=False,
+    torch_compile=True,
     bf16=True,
     early_stopping=12,
 )
