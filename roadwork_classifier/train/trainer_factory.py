@@ -122,6 +122,7 @@ def build_trainer(
         per_device_eval_batch_size=config.batch_size * 2,
         gradient_accumulation_steps=config.grad_accum,
         gradient_checkpointing=config.gradient_checkpointing,
+        gradient_checkpointing_kwargs={"use_reentrant": False} if config.gradient_checkpointing else None,
         learning_rate=learning_rate,
         weight_decay=config.weight_decay,
         adam_beta1=0.9,

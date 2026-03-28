@@ -30,6 +30,15 @@ from torch.utils.data import DataLoader
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
 
+# Disable torch.compile/Dynamo globally when not needed.
+# PEFT LoRA + gradient_checkpointing re-enters Dynamo via forward hooks
+# even when TrainingArguments(torch_compile=False), causing inductor crashes.
+# Set env ROADWORK_TORCH_COMPILE=1 to re-enable (e.g. on rental GPU with CUDA 12.4+).
+import os as _os
+if not _os.environ.get("ROADWORK_TORCH_COMPILE", ""):
+    import torch._dynamo
+    torch._dynamo.config.disable = True
+
 from ..config.experiments import get_experiment
 from ..config.base import TrainConfig
 from ..data.datasets import load_natix_dataset as load_natix
