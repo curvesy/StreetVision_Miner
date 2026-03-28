@@ -1,34 +1,38 @@
-# Core ML
-torch==2.10.0
-torchvision==0.25.0
-transformers==5.3.0
-peft==0.18.1
-datasets==4.8.3
-accelerate==1.13.0
+# Roadwork Classifier — Pinned Dependencies (March 2026)
+# Install: pip install -r requirements.txt
+# Or:      pip install -e .  (uses pyproject.toml)
 
-# Metrics + threshold tuning
-scikit-learn==1.8.0
-numpy==2.4.3
+# ── Core ML Stack ──────────────────────────────────────────────
+torch==2.10.0                   # PyTorch with CUDA 12.6 support
+torchvision==0.25.0             # Image transforms, pretrained models
+transformers==5.3.0             # HuggingFace model hub + Trainer v5
+peft==0.18.1                    # LoRA / DoRA / DeLoRA / RSLoRA adapters
+datasets==4.8.3                 # HuggingFace dataset loading
+accelerate==1.13.0              # Distributed training, mixed precision
 
-# Loss functions
-timm==1.0.25
+# ── Model Architectures ───────────────────────────────────────
+timm==1.0.25                    # AsymmetricLossSingleLabel, model registry
 
-# Augmentation + images
-Pillow==12.1.1
-albumentations==2.0.8
-imagehash==4.3.2
+# ── Metrics + Optimization ────────────────────────────────────
+scikit-learn==1.8.0             # MCC, AUROC, confusion matrix, threshold sweep
+numpy==2.4.3                    # Numerical computing
+scipy==1.17.1                   # Calibration fitting, statistical tests
 
-# Calibration (domain-aware ensemble)
-venn-abers==1.5.1
-betacal==1.1.0
-scipy==1.17.1
+# ── Image Processing + Augmentation ───────────────────────────
+Pillow==12.1.1                  # Image I/O (RGB conversion)
+albumentations==2.0.8           # Augmentation pipeline (2.0+ API)
+imagehash==4.3.2                # Perceptual hashing (near-duplicate detection)
 
-# Serialization
-safetensors==0.7.0
+# ── Calibration (Post-Training) ───────────────────────────────
+venn-abers==1.5.1               # Venn-ABERS conformal prediction
+betacal==1.1.0                  # Beta calibration
 
-# Data quality
-cleanlab==2.9.0
+# ── Serialization ─────────────────────────────────────────────
+safetensors==0.7.0              # Fast, safe model weight I/O
 
-# Logging + tracking
-tensorboard==2.20.0
-loguru==0.7.3
+# ── Data Quality ──────────────────────────────────────────────
+cleanlab==2.9.0                 # Label noise detection + confident learning
+
+# ── Logging + Tracking ────────────────────────────────────────
+tensorboard==2.20.0             # Training visualization
+loguru==0.7.3                   # Structured logging

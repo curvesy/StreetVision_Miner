@@ -23,7 +23,10 @@ from .dinov3 import DINOv3Classifier, build_dinov3, freeze_backbone, unfreeze_ba
 from .adapters import apply_adapter, save_peft_model, load_peft_model
 from .losses import FocalLoss, build_loss, make_compute_loss_func
 from .ema import EMACallback
-from .soup import uniform_soup_peft, greedy_soup_peft, load_adapter_weights
+from .soup import (
+    uniform_soup_peft, greedy_soup_peft, load_adapter_weights,
+    uniform_soup_full, greedy_soup_full, load_full_checkpoint,
+)
 
 __all__ = [
     # Registry
@@ -40,16 +43,18 @@ __all__ = [
     "load_peft_model",
     # Losses
     "FocalLoss",
-    "AsymmetricLossSingleLabel",
     "build_loss",
     "make_compute_loss_func",
     # EMA
     "EMACallback",
-    # Soup
-    "uniform_soup",
-    "greedy_soup",
+    # Soup (PEFT-aware)
+    "uniform_soup_peft",
     "greedy_soup_peft",
     "load_adapter_weights",
+    # Soup (full model)
+    "uniform_soup_full",
+    "greedy_soup_full",
+    "load_full_checkpoint",
 ]
 
 __version__ = "1.0.0"
