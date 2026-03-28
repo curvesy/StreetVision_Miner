@@ -33,7 +33,7 @@ from typing import Any, Literal, Optional, Union
 # Valid choices for enumerated fields
 ADAPTER_METHODS = {"lora", "dora", "delora", "none"}
 BACKBONE_TYPES = {"dinov3", "cradiov4"}
-LOSS_TYPES = {"focal", "asl", "ce", "weighted_ce"}
+LOSS_TYPES = {"focal", "asl", "ce", "weighted_ce", "poly"}
 POOLING_TYPES = {"cls", "mean", "cls_mean"}
 MIXING_MODES = {"none", "mixup", "cutmix", "both"}
 SOUP_STRATEGIES = {"none", "uniform", "greedy"}
@@ -452,11 +452,11 @@ class TrainConfig:
     # LOSS FUNCTION
     # =========================================================================
     
-    loss_type: Literal["focal", "asl", "ce", "weighted_ce"] = field(
+    loss_type: Literal["focal", "asl", "ce", "weighted_ce", "poly"] = field(
         default="focal",
         metadata={
-            "doc": "Loss function type. focal: Focal loss (default). "
-                   "asl: Asymmetric Loss (often better for imbalanced). "
+            "doc": "Loss function type. poly: PolyLoss (2026 best for ViT + CutMix). "
+                   "focal: Focal loss. asl: Asymmetric Loss (hard labels only). "
                    "ce: Cross-entropy. weighted_ce: Class-weighted CE.",
             "choices": list(LOSS_TYPES)
         }

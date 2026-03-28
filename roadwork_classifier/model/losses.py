@@ -2,16 +2,15 @@
 Loss functions for roadwork classification.
 
 Provides:
+    - PolyLoss: 2026 standard for ViT binary — handles both hard & soft labels natively
     - FocalLoss: Down-weights easy examples, focuses on hard negatives
-    - AsymmetricLossSingleLabel (ASL): Different gamma for pos/neg
+    - AsymmetricLossSingleLabel (ASL): Different gamma for pos/neg (hard labels only)
     - Standard CrossEntropy
     - Weighted CrossEntropy for class imbalance
-    
-All losses support:
-    - Hard labels (int64 [B])
-    - Soft labels (float32 [B, num_classes]) from CutMix/MixUp
-    - Label smoothing
-    - Reduction control for gradient accumulation
+
+All losses support gradient accumulation via make_compute_loss_func().
+CutMix/MixUp soft labels are routed through soft CE automatically for
+losses that don't handle them natively (ASL, weighted_ce).
 """
 
 from __future__ import annotations
@@ -24,6 +23,56 @@ import torch.nn.functional as F
 
 if TYPE_CHECKING:
     from ..config.base import TrainConfig
+
+
+class PolyLoss(nn.Module):
+    """PolyLoss (ICLR 2022, Google Brain) — 2026 standard for ViT fine-tuning.
+
+    Adds a polynomial correction term to CE that focuses on hard examples,
+    similar to focal loss but smoother and more stable across class balances.
+    Natively handles both hard int [B] and soft float [B, C] labels — no
+    CutMix routing needed.
+
+    Reference:
+        Leng et al. "PolyLoss: A Polynomial Expansion Perspective of
+        Classification Loss Functions" ICLR 2022
+        EffiViT (Feb 2026): PolyLoss > ASL on ViT binary classification.
+    """
+
+    def __init__(self, epsilon: float = 2.0, label_smoothing: float = 0.01):
+        super().__init__()
+        self.epsilon = epsilon
+        self.ls = label_smoothing
+
+    def forward(
+        self,
+        logits: torch.Tensor,
+        labels: torch.Tensor,
+        reduction: str = "mean",
+    ) -> torch.Tensor:
+        logits = logits.float()
+
+        if labels.dtype == torch.float32 and labels.dim() == 2:
+            # Soft labels from CutMix/MixUp [B, C]
+            log_p = F.log_softmax(logits, dim=-1)
+            ce = -(labels * log_p).sum(dim=-1)
+            pt = (labels * log_p.exp()).sum(dim=-1)
+        else:
+            # Hard integer labels [B]
+            ce = F.cross_entropy(
+                logits, labels.long(),
+                label_smoothing=self.ls,
+                reduction="none",
+            )
+            pt = torch.exp(-ce)
+
+        loss = ce + self.epsilon * (1.0 - pt)
+
+        if reduction == "sum":
+            return loss.sum()
+        elif reduction == "mean":
+            return loss.mean()
+        return loss
 
 
 class FocalLoss(nn.Module):
@@ -168,13 +217,19 @@ def build_loss(config: TrainConfig) -> nn.Module:
     Returns:
         Loss module
     """
-    if config.loss_type == "focal":
+    if config.loss_type == "poly":
+        return PolyLoss(
+            epsilon=2.0,
+            label_smoothing=config.label_smoothing,
+        )
+
+    elif config.loss_type == "focal":
         return FocalLoss(
             alpha=config.focal_alpha,
             gamma=config.focal_gamma,
             label_smoothing=config.label_smoothing,
         )
-    
+
     elif config.loss_type == "asl":
         # Use timm's battle-tested implementation
         # AsymmetricLossSingleLabel uses softmax (correct for single-label)
@@ -204,53 +259,54 @@ def build_loss(config: TrainConfig) -> nn.Module:
         raise ValueError(f"Unknown loss_type: {config.loss_type}")
 
 
-def make_compute_loss_func(loss_fn: nn.Module):
-    """Create compute_loss_func for HF Trainer.
-    
-    This is the canonical transformers v5 pattern for correct
-    gradient accumulation handling.
-    
-    Args:
-        loss_fn: Loss function module
-        
-    Returns:
-        compute_loss_func callable
+def _soft_cross_entropy(logits: torch.Tensor, soft_labels: torch.Tensor) -> torch.Tensor:
+    """SoftTargetCrossEntropy — same formula as timm's implementation.
+
+    Used to handle CutMix/MixUp soft labels for losses that only accept
+    hard labels (ASL, weighted_ce).
     """
+    return -(soft_labels * F.log_softmax(logits.float(), dim=-1)).sum(dim=-1)
+
+
+def make_compute_loss_func(loss_fn: nn.Module):
+    """Create compute_loss_func for HF Trainer v5.
+
+    Handles both hard labels [B] int and soft labels [B, C] float from
+    CutMix/MixUp. PolyLoss and FocalLoss handle soft labels natively;
+    ASL and weighted_ce get routed through soft CE automatically.
+
+    Uses per-sample sum / num_items_in_batch for correct gradient
+    accumulation (HF Trainer v5 spec).
+    """
+    # PolyLoss and FocalLoss handle soft labels natively in forward()
+    handles_soft = isinstance(loss_fn, (PolyLoss, FocalLoss))
+
     def compute_loss_func(
         outputs,
         labels: torch.Tensor,
         num_items_in_batch: int | None = None,
     ) -> torch.Tensor:
-        """Compute loss with proper gradient accumulation.
-        
-        Args:
-            outputs: Model outputs with logits
-            labels: Target labels
-            num_items_in_batch: For gradient accumulation
-            
-        Returns:
-            Loss tensor
-        """
         logits = outputs.logits
-        
-        # Use sum reduction when num_items_in_batch is provided (grad accum)
-        if num_items_in_batch is not None:
-            # Try sum reduction first (correct for grad accum)
+        is_soft = labels.dtype == torch.float32 and labels.dim() == 2
+
+        if is_soft and not handles_soft:
+            # ASL / weighted_ce can't handle soft labels — use soft CE
+            per_sample = _soft_cross_entropy(logits, labels)
+            loss = per_sample.sum() if num_items_in_batch is not None else per_sample.mean()
+        elif num_items_in_batch is not None:
             try:
                 loss = loss_fn(logits, labels, reduction="sum")
             except TypeError:
-                # Loss doesn't accept reduction (e.g. timm ASL)
                 loss = loss_fn(logits, labels)
                 if loss.dim() > 0:
                     loss = loss.sum()
-            
-            # Cast to same device as loss to avoid CPU/CUDA mismatch
+        else:
+            loss = loss_fn(logits, labels)
+
+        if num_items_in_batch is not None:
             n = torch.as_tensor(num_items_in_batch, dtype=loss.dtype, device=loss.device)
             loss = loss / n
-        else:
-            # Mean reduction for eval or no grad accum
-            loss = loss_fn(logits, labels)
-        
+
         return loss
-    
+
     return compute_loss_func

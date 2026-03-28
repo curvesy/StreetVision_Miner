@@ -369,12 +369,11 @@ EXPERIMENTS["dinov3h_apex"] = replace(
     drop_path_rate=0.1,                # Stochastic depth (active in Stage 2)
 
     # --- Loss ---
-    # NOBLE paper (2603.06492): CutMix + label_smoothing = double regularization
-    # ASL eps=0.1 already smooths; keep label_smoothing minimal
-    loss_type="asl",
-    asl_gamma_neg=2.0,                 # Balanced for ~80/20 split
-    asl_gamma_pos=0.0,
-    label_smoothing=0.01,              # NOT 0.03 when CutMix is active
+    # PolyLoss (ICLR 2022): handles CutMix soft labels natively, no routing needed.
+    # EffiViT (Feb 2026): PolyLoss > ASL on ViT binary classification.
+    # epsilon=2.0 gives strong hard-example focus without focal collapse.
+    loss_type="poly",
+    label_smoothing=0.01,              # Built into PolyLoss for hard label steps
 
     # --- Stage 1: LoRA adapter training (80 epochs, PEFT is cheap) ---
     epochs_peft=80,
@@ -458,9 +457,7 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     drop_path_rate=0.1,
 
     # --- Loss ---
-    loss_type="asl",
-    asl_gamma_neg=2.0,
-    asl_gamma_pos=0.0,
+    loss_type="poly",
     label_smoothing=0.01,
 
     # --- Stage 1: LoRA (80 epochs) ---
