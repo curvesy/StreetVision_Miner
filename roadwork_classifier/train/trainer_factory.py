@@ -13,9 +13,9 @@ import multiprocessing
 from typing import Optional, Callable
 
 import torch
-from transformers import Trainer, TrainingArguments, EarlyStoppingCallback
+from transformers import Trainer, TrainingArguments, EarlyStoppingCallback, TrainerCallback
 
-from ..model.losses import build_loss, make_compute_loss_func
+from ..model.losses import build_loss
 from ..model.ema import EMACallback
 from ..data.collators import CutMixMixUpCollator
 from ..model.dinov3 import _get_backbone, _get_encoder_layers
@@ -96,9 +96,10 @@ def build_trainer(
     Returns:
         Configured HF Trainer
     """
-    # Build loss function with gradient accumulation support
+    # Build loss function and inject into model (Transformers 5.x native pattern)
+    # Loss lives inside model.forward() so Trainer's prediction_step works
+    # correctly for both training AND eval (compute_loss_func breaks eval metrics).
     loss_fn = build_loss(config)
-    compute_loss_func = make_compute_loss_func(loss_fn)
     
     # Determine training epochs and LR based on stage
     if stage == "smoke":
@@ -164,7 +165,6 @@ def build_trainer(
         
         # Misc
         remove_unused_columns=False,
-        label_names=[],  # Transformers 5.3 nested_concat crashes on 1D labels during eval
         report_to=config.report_to,
         
         # Disable some defaults for cleaner logs
@@ -179,7 +179,7 @@ def build_trainer(
     if config.use_ema:
         callbacks.append(EMACallback(decay=config.ema_decay))
     
-    # Data collator for CutMix/MixUp
+    # Data collator for CutMix/MixUp (training only — eval uses hard labels)
     collator = None
     if config.mixing_mode != "none":
         collator = CutMixMixUpCollator(
@@ -187,13 +187,34 @@ def build_trainer(
             alpha=0.2,
             p=0.5,
         )
+
+        # Toggle collator.training=False during eval so labels stay [B] int64
+        # and nested_concat doesn't crash on mixed [B,2]/[B] shapes
+        class _MixingEvalGuard(TrainerCallback):
+            def on_evaluate(self, args, state, control, **kwargs):
+                collator.training = False
+
+            def on_predict(self, args, state, control, **kwargs):
+                collator.training = False
+
+            def on_train_begin(self, args, state, control, **kwargs):
+                collator.training = True
+
+            def on_step_begin(self, args, state, control, **kwargs):
+                collator.training = True
+
+        callbacks.append(_MixingEvalGuard())
     
-    # preprocess_logits_for_metrics: CRITICAL for correct metrics
-    # - detach() to avoid graph retention
-    # - cpu() to free GPU memory
+    # preprocess_logits_for_metrics: returns (logits, labels) tuple
+    # - detach() + cpu() to free GPU memory and avoid graph retention
     # - Keep full logits (don't argmax) for AUROC/ECE/Brier
+    # - Reshape labels [B] → [B,1] to fix Transformers 5.3 nested_concat
+    #   IndexError on Python 3.12 (metrics.py calls .flatten() to undo)
     def preprocess_logits_for_metrics(logits, labels):
-        return logits.detach().cpu()
+        if isinstance(logits, tuple):
+            logits = logits[0]
+        processed_labels = labels.reshape(-1, 1) if labels is not None else labels
+        return logits.detach().cpu(), processed_labels
     
     # LLRD optimizer — apply whenever use_llrd=True and backbone is unfrozen
     # (adapter_method="none" means full FT from epoch 1, needs LLRD too)
@@ -213,23 +234,22 @@ def build_trainer(
         )
         optimizers = (optimizer, None)  # scheduler still built by Trainer
 
-    # Build trainer
+    # Inject loss into model so forward() computes it — Trainer-native pattern
+    device = next(model.parameters()).device
+    loss_fn.to(device)
+    model.training_loss_fn = loss_fn
+
+    # Build trainer (no compute_loss_func — loss lives in model.forward())
     trainer = Trainer(
         model=model,
         args=args,
         train_dataset=train_dataset,
         eval_dataset=val_dataset,
         compute_metrics=compute_metrics_fn,
-        compute_loss_func=compute_loss_func,
         preprocess_logits_for_metrics=preprocess_logits_for_metrics,
         callbacks=callbacks,
         data_collator=collator,
         optimizers=optimizers,
     )
-
-    # Move loss module to same device as model (register_buffer handles
-    # _WeightedCE, but this is robust for all current and future loss types)
-    device = next(model.parameters()).device
-    loss_fn.to(device)
 
     return trainer

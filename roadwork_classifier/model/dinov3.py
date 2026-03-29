@@ -46,7 +46,9 @@ class DINOv3Classifier(nn.Module):
     
     def __init__(self, config: TrainConfig):
         super().__init__()
-        
+
+        self.training_loss_fn: nn.Module | None = None  # Injected by trainer_factory
+
         self.pooling: Literal["cls", "mean", "cls_mean"] = getattr(config, "pooling", "cls")
         
         # Load backbone with bfloat16 for memory efficiency
@@ -146,9 +148,13 @@ class DINOv3Classifier(nn.Module):
         
         # Classification
         logits = self.classifier(pooled)
-        
-        # Return HF-compatible output
-        return SequenceClassifierOutput(logits=logits)
+
+        # Compute loss when labels provided (Transformers-native pattern)
+        loss = None
+        if labels is not None and self.training_loss_fn is not None:
+            loss = self.training_loss_fn(logits, labels)
+
+        return SequenceClassifierOutput(loss=loss, logits=logits)
 
 
 def build_dinov3(config: TrainConfig) -> tuple[AutoImageProcessor, DINOv3Classifier]:

@@ -54,7 +54,8 @@ class CutMixMixUpCollator:
         self.alpha = alpha
         self.p = p
         self.num_classes = num_classes
-        
+        self.training = True  # Set to False during eval to skip mixing
+
         if mixing_mode not in ("none", "mixup", "cutmix", "both"):
             raise ValueError(f"Invalid mixing_mode: {mixing_mode}")
     
@@ -74,8 +75,8 @@ class CutMixMixUpCollator:
         pixel_values = torch.stack([x["pixel_values"] for x in batch])
         labels = torch.tensor([x["label"] for x in batch], dtype=torch.long)
         
-        # Skip mixing if disabled or random check fails
-        if self.mixing_mode == "none" or np.random.rand() > self.p:
+        # Skip mixing during eval or if disabled or random check fails
+        if not self.training or self.mixing_mode == "none" or np.random.rand() > self.p:
             return {"pixel_values": pixel_values, "labels": labels}
         
         # Select mixing type
