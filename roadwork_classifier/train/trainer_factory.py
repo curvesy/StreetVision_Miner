@@ -1,11 +1,10 @@
 """
-HF Trainer factory with v5 compute_loss_func hook.
+HF Trainer factory — loss inside model.forward(), Transformers 5.x native.
 
 2026 best practices:
-- Use compute_loss_func instead of subclassing Trainer (cleaner, v5 native)
+- Loss in model.forward() returning SequenceClassifierOutput (not compute_loss_func)
+- Subclass Trainer.prediction_step to fix nested_concat 1D label crash
 - preprocess_logits_for_metrics with detach().cpu() (not argmax) for AUROC/ECE
-- Gradient accumulation handled via num_items_in_batch in loss_fn
-- torch.compile with reduce-overhead mode
 - BF16 mixed precision
 """
 
@@ -19,6 +18,24 @@ from ..model.losses import build_loss
 from ..model.ema import EMACallback
 from ..data.collators import CutMixMixUpCollator
 from ..model.dinov3 import _get_backbone, _get_encoder_layers
+
+
+class _RoadworkTrainer(Trainer):
+    """Trainer subclass fixing Transformers 5.3 nested_concat crash on 1D labels.
+
+    Root cause: evaluation_loop() calls all_labels.add(labels) with [B] int64
+    tensors. nested_concat then accesses tensor.shape[1] on a 1D tensor →
+    IndexError. This override reshapes [B] → [B,1] before the accumulator
+    sees it. metrics.py calls .flatten() to undo this.
+    """
+
+    def prediction_step(self, model, inputs, prediction_loss_only, ignore_keys=None):
+        loss, logits, labels = super().prediction_step(
+            model, inputs, prediction_loss_only, ignore_keys=ignore_keys
+        )
+        if labels is not None and labels.ndim == 1:
+            labels = labels.unsqueeze(-1)
+        return loss, logits, labels
 
 
 def _build_llrd_param_groups(model, base_lr: float, decay: float, weight_decay: float) -> list[dict]:
@@ -205,16 +222,12 @@ def build_trainer(
 
         callbacks.append(_MixingEvalGuard())
     
-    # preprocess_logits_for_metrics: returns (logits, labels) tuple
-    # - detach() + cpu() to free GPU memory and avoid graph retention
-    # - Keep full logits (don't argmax) for AUROC/ECE/Brier
-    # - Reshape labels [B] → [B,1] to fix Transformers 5.3 nested_concat
-    #   IndexError on Python 3.12 (metrics.py calls .flatten() to undo)
+    # preprocess_logits_for_metrics: detach + cpu to free GPU memory
+    # Labels are already fixed in _RoadworkTrainer.prediction_step
     def preprocess_logits_for_metrics(logits, labels):
         if isinstance(logits, tuple):
             logits = logits[0]
-        processed_labels = labels.reshape(-1, 1) if labels is not None else labels
-        return logits.detach().cpu(), processed_labels
+        return logits.detach().cpu()
     
     # LLRD optimizer — apply whenever use_llrd=True and backbone is unfrozen
     # (adapter_method="none" means full FT from epoch 1, needs LLRD too)
@@ -240,7 +253,7 @@ def build_trainer(
     model.training_loss_fn = loss_fn
 
     # Build trainer (no compute_loss_func — loss lives in model.forward())
-    trainer = Trainer(
+    trainer = _RoadworkTrainer(
         model=model,
         args=args,
         train_dataset=train_dataset,
