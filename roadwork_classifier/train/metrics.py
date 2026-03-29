@@ -47,7 +47,10 @@ def compute_metrics(eval_pred, threshold_sweep=True):
     else:
         probs = _softmax(logits)[:, 1]
     
-    labels = labels.flatten()
+    # labels arrive as [N,1] from prediction_step reshape. squeeze to [N].
+    labels = np.asarray(labels).squeeze()
+    if labels.ndim == 0:
+        labels = labels.reshape(1)
     
     # Threshold sweep on MCC (consistent with metric_for_best_model="eval_mcc")
     if threshold_sweep:

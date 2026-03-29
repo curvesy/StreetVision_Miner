@@ -33,8 +33,14 @@ class _RoadworkTrainer(Trainer):
         loss, logits, labels = super().prediction_step(
             model, inputs, prediction_loss_only, ignore_keys=ignore_keys
         )
-        if labels is not None and labels.ndim == 1:
-            labels = labels.unsqueeze(-1)
+        if labels is not None:
+            # CutMix collator may produce soft labels [B, 2] during eval
+            # if the callback guard didn't fire. Convert to hard [B] via argmax.
+            if labels.ndim == 2 and labels.shape[-1] > 1:
+                labels = labels.argmax(dim=-1)
+            # Reshape [B] → [B,1] so nested_concat doesn't crash on 1D
+            if labels.ndim == 1:
+                labels = labels.unsqueeze(-1)
         return loss, logits, labels
 
 
