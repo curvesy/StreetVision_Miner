@@ -148,7 +148,14 @@ def build_trainer(
         gradient_checkpointing=config.gradient_checkpointing,
         gradient_checkpointing_kwargs={"use_reentrant": False} if config.gradient_checkpointing else None,
         learning_rate=learning_rate,
-        weight_decay=config.weight_decay,
+        # SigLIP2 paper + LLRD: WD is already set per-group in param_groups.
+        # Setting it here too would double-apply WD on backbone params.
+        weight_decay=(
+            0.0
+            if getattr(config, "use_llrd", False)
+            and (config.adapter_method == "none" or stage == "partial")
+            else config.weight_decay
+        ),
         adam_beta1=0.9,
         adam_beta2=0.999,
         adam_epsilon=config.adam_epsilon,

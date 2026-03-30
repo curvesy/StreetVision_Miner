@@ -93,6 +93,11 @@ def build_train_transform(
         )
     )
     transforms.append(A.HorizontalFlip(p=0.5))
+    # VerticalFlip: NATIX validator applies this — DINOv3 must train on it.
+    # SigLIP2: skip — MAP head is spatial-sensitive; dashcam has fixed orientation.
+    is_siglip2 = getattr(config, "backbone_type", "dinov3") == "siglip2"
+    if not is_siglip2:
+        transforms.append(A.VerticalFlip(p=0.3))  # validator: RandomVerticalFlip
     transforms.append(A.Rotate(limit=20, p=0.4))  # validator: RandomRotation (±16.88°)
 
     # ── RING 2: Dashcam domain robustness (always on) ────────────────
@@ -165,6 +170,7 @@ def build_eval_transform(
     image_mean: tuple[float, float, float],
     image_std: tuple[float, float, float],
     size: int,
+    config: "TrainConfig | None" = None,
 ) -> Any:
     """Build evaluation transform pipeline (deterministic).
 
@@ -172,6 +178,7 @@ def build_eval_transform(
         image_mean: Normalization mean (from processor)
         image_std: Normalization std (from processor)
         size: Target image size
+        config: Optional TrainConfig — used to select backbone-appropriate resize strategy
 
     Returns:
         Albumentations Compose object
@@ -182,10 +189,22 @@ def build_eval_transform(
     import albumentations as A
     from albumentations.pytorch import ToTensorV2
 
-    return A.Compose(
-        [
+    is_siglip2 = getattr(config, "backbone_type", "dinov3") == "siglip2" if config else False
+
+    if is_siglip2:
+        # SigLIP2 was pretrained with direct square resize — no cropping.
+        # SmallestMaxSize+CenterCrop discards 30-40% of 16:9 dashcam footage.
+        resize_ops = [A.Resize(height=size, width=size, interpolation=4)]  # LANCZOS
+    else:
+        # DINOv3/C-RADIO: SmallestMaxSize+CenterCrop preserves aspect ratio
+        resize_ops = [
             A.SmallestMaxSize(max_size=size),
             A.CenterCrop(height=size, width=size),
+        ]
+
+    return A.Compose(
+        [
+            *resize_ops,
             A.Normalize(mean=image_mean, std=image_std),
             ToTensorV2(),
         ]

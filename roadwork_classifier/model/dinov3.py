@@ -203,12 +203,20 @@ def _get_backbone(model):
 
 def _get_encoder_layers(backbone):
     """Find transformer block list from backbone, trying multiple structures."""
+    # SigLIP2: SiglipVisionModel wraps encoder in .vision_model
+    if hasattr(backbone, "vision_model") and hasattr(backbone.vision_model, "encoder"):
+        enc = backbone.vision_model.encoder
+        if hasattr(enc, "layers"):
+            return enc.layers
     # DINOv3 HuggingFace (v5.3+): backbone.layer directly
     if hasattr(backbone, "layer") and not hasattr(backbone, "encoder"):
         return backbone.layer
     # DINOv2 HuggingFace: backbone.encoder.layer
     if hasattr(backbone, "encoder") and hasattr(backbone.encoder, "layer"):
         return backbone.encoder.layer
+    # Standard HF ViT: backbone.encoder.layers
+    if hasattr(backbone, "encoder") and hasattr(backbone.encoder, "layers"):
+        return backbone.encoder.layers
     # timm-style: backbone.blocks
     if hasattr(backbone, "blocks"):
         return backbone.blocks

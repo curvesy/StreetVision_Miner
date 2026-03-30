@@ -565,7 +565,7 @@ _siglip2_base = replace(
     tta_hflip=True,
     # INFRASTRUCTURE
     bf16=True,
-    torch_compile=True,
+    torch_compile=False,  # DoRA + PEFT + SigLIP2 triggers inductor crash (PyTorch #148072)
     compile_mode="default",
     early_stopping=15,
     # DATA

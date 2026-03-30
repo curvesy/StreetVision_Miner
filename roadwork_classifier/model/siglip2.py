@@ -75,7 +75,7 @@ class SigLIP2Classifier(nn.Module):
         )
         D = self.backbone.config.hidden_size  # 1152 for SO400M
 
-        feat_dim = D * 2 if pool_mode == "cls_mean" else D
+        feat_dim = D * 2 if pool_mode in ("cls_mean", "map_patch_cat") else D
 
         self.classifier = nn.Sequential(
             nn.LayerNorm(feat_dim),
@@ -116,7 +116,7 @@ class SigLIP2Classifier(nn.Module):
         # ALWAYS use pooler_output (MAP head) — SigLIP2 has NO CLS token
         if self.pool_mode in ("cls", "mean"):
             pooled = outputs.pooler_output  # [B, 1152]
-        elif self.pool_mode == "cls_mean":
+        elif self.pool_mode in ("cls_mean", "map_patch_cat"):
             map_feat = outputs.pooler_output  # [B, 1152]
             patch_mean = outputs.last_hidden_state.mean(dim=1)  # [B, 1152]
             pooled = torch.cat([map_feat, patch_mean], dim=-1)  # [B, 2304]

@@ -156,7 +156,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
     # === Build transforms ===
     size = config.image_size
     train_tf = build_train_transform(processor.image_mean, processor.image_std, size, config)
-    eval_tf = build_eval_transform(processor.image_mean, processor.image_std, size)
+    eval_tf = build_eval_transform(processor.image_mean, processor.image_std, size, config)
 
     # Print augmentation summary for verification
     print(f"Train augmentations: {get_transform_summary(train_tf)}")
@@ -519,7 +519,7 @@ def evaluate_run(run_dir: str, split: str = "test"):
 
     # Apply transforms
     size = config.image_size
-    eval_tf = build_eval_transform(processor.image_mean, processor.image_std, size)
+    eval_tf = build_eval_transform(processor.image_mean, processor.image_std, size, config)
     ds["val_model"] = ds["val_model"].with_transform(make_transform_fn(eval_tf, "val"))
     ds["val_calib"] = ds["val_calib"].with_transform(make_transform_fn(eval_tf, "val"))
     if "test" in ds and len(ds["test"]) > 0:
