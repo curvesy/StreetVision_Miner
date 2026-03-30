@@ -14,14 +14,14 @@ The registry pattern allows:
 Example:
     >>> from roadwork_classifier.config import get_experiment
     >>> config = get_experiment("dinov3_lora_baseline")
-    >>> 
+    >>>
     >>> # List all available experiments
     >>> from roadwork_classifier.config.experiments import list_experiments
     >>> print(list_experiments())
 
 Adding New Experiments:
     To add a new experiment, add an entry to the EXPERIMENTS dictionary:
-    
+
     EXPERIMENTS["my_experiment"] = replace(
         DINOV3_L16,
         run_name="my_experiment",
@@ -34,7 +34,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from .backbones import CRADIOV4_H, DINOV3_H16
+from .backbones import CRADIOV4_H, DINOV3_H16, SIGLIP2_SO400M
 from .base import TrainConfig
 
 # =============================================================================
@@ -66,7 +66,7 @@ EXPERIMENTS["dinov3h_simple_ft"] = replace(
     epochs_peft=30,
     lr_peft=2e-5,
     batch_size=16,
-    grad_accum=2,                   # effective batch = 32
+    grad_accum=2,  # effective batch = 32
     warmup_ratio=0.05,
     weight_decay=0.05,
     lr_scheduler="cosine",
@@ -122,8 +122,8 @@ EXPERIMENTS["dinov3h_final"] = replace(
     # Loss — ASL with balanced gamma (ZOD changes ratio to 61/39)
     loss_type="asl",
     label_smoothing=0.03,
-    asl_gamma_neg=2.0,              # was hardcoded 4.0 — too aggressive for 61/39
-    asl_gamma_pos=0.0,              # standard for binary
+    asl_gamma_neg=2.0,  # was hardcoded 4.0 — too aggressive for 61/39
+    asl_gamma_pos=0.0,  # standard for binary
     # Stage 1: DoRA adapter (60 epochs)
     epochs_peft=60,
     lr_peft=1e-4,
@@ -229,11 +229,11 @@ EXPERIMENTS["dinov3_minimal"] = replace(
 EXPERIMENTS["dinov3h_max"] = replace(
     DINOV3_H16,
     run_name="dinov3h_max",
-    local_data_dir="clean_dataset",   # Use prepare_dataset CLI (fixes 55 mislabels)
+    local_data_dir="clean_dataset",  # Use prepare_dataset CLI (fixes 55 mislabels)
     # Max data — no test holdout
     val_model_split=0.05,
     val_calib_split=0.05,
-    test_split=0.0,                   # Train on 90% of ALL data
+    test_split=0.0,  # Train on 90% of ALL data
     # Full FT with LLRD
     adapter_method="none",
     use_llrd=True,
@@ -244,14 +244,14 @@ EXPERIMENTS["dinov3h_max"] = replace(
     drop_path_rate=0.0,
     # Loss — ASL (weighted_ce was backwards: punished FP 4x > FN → threshold 0.91)
     loss_type="asl",
-    asl_gamma_neg=2.0,               # consistent with dinov3h_max_dora; 4.0 too aggressive
-    asl_gamma_pos=0.0,               # don't down-weight majority class
-    label_smoothing=0.03,            # ignored by ASL (timm eps=0.1 IS smoothing), harmless
+    asl_gamma_neg=2.0,  # consistent with dinov3h_max_dora; 4.0 too aggressive
+    asl_gamma_pos=0.0,  # don't down-weight majority class
+    label_smoothing=0.03,  # ignored by ASL (timm eps=0.1 IS smoothing), harmless
     # Training
     epochs_peft=40,
-    lr_peft=5e-5,                    # was 2e-5; LLRD gives deepest layers ~1.5e-6 (safe)
+    lr_peft=5e-5,  # was 2e-5; LLRD gives deepest layers ~1.5e-6 (safe)
     batch_size=16,
-    grad_accum=2,                     # effective batch = 32
+    grad_accum=2,  # effective batch = 32
     warmup_ratio=0.05,
     weight_decay=0.05,
     lr_scheduler="cosine",
@@ -263,7 +263,7 @@ EXPERIMENTS["dinov3h_max"] = replace(
     use_ema=True,
     ema_decay=0.9995,
     use_calibration=True,
-    calibration_method="enhanced",    # NOT domain_aware
+    calibration_method="enhanced",  # NOT domain_aware
     soup_strategy="none",
     tta_eval="light",
     tta_infer="auto",
@@ -279,7 +279,7 @@ EXPERIMENTS["dinov3h_max"] = replace(
     torch_compile=False,
     gradient_checkpointing=False,
     bf16=True,
-    early_stopping=20,               # ASL changes loss landscape; needs ~15 epochs to restructure
+    early_stopping=20,  # ASL changes loss landscape; needs ~15 epochs to restructure
 )
 
 # -----------------------------------------------------------------------------
@@ -325,8 +325,8 @@ EXPERIMENTS["dinov3h_max_518"] = replace(
     run_name="dinov3h_max_518",
     image_size=518,
     batch_size=4,
-    grad_accum=8,                     # effective batch = 32
-    gradient_checkpointing=True,      # Needed for 518px VRAM
+    grad_accum=8,  # effective batch = 32
+    gradient_checkpointing=True,  # Needed for 518px VRAM
 )
 
 
@@ -343,80 +343,69 @@ EXPERIMENTS["dinov3h_apex"] = replace(
     DINOV3_H16,
     run_name="dinov3h_apex",
     local_data_dir="clean_dataset",
-
     # --- PEFT: LoRA r64 all-linear ---
     # arxiv 2603.17782: QLoRA r64 all-linear = 83.16% on 2160 images
     # DoRA r64 = 83.14% but 2x slower. LoRA wins at high rank.
     # "all-linear" = +3pp over q_proj only
     adapter_method="lora",
     lora_r=64,
-    lora_alpha=128,                    # 2x rank (standard)
+    lora_alpha=128,  # 2x rank (standard)
     lora_dropout=0.05,
-    target_modules="all-linear",       # ALL linear layers, not just attention
-    use_rslora=True,                   # Essential at r>=16, critical at r=64
-
+    target_modules="all-linear",  # ALL linear layers, not just attention
+    use_rslora=True,  # Essential at r>=16, critical at r=64
     # --- Resolution: DINOv3 native 518px ---
     # 1050 tokens vs 196 at 224px = 5.4x more spatial information
     # Roadwork cones/barriers/workers become clearly visible
     image_size=518,
-    gradient_checkpointing=True,       # Mandatory at 518px ViT-H
-
+    gradient_checkpointing=True,  # Mandatory at 518px ViT-H
     # --- Head ---
-    pooling="cls_mean",                # CLS + mean patch tokens (2x hidden_size)
+    pooling="cls_mean",  # CLS + mean patch tokens (2x hidden_size)
     head_dropout=0.15,
-    drop_path_rate=0.1,                # Stochastic depth (active in Stage 2)
-
+    drop_path_rate=0.1,  # Stochastic depth (active in Stage 2)
     # --- Loss ---
     # PolyLoss (ICLR 2022): handles CutMix soft labels natively, no routing needed.
     # EffiViT (Feb 2026): PolyLoss > ASL on ViT binary classification.
     # epsilon=2.0 gives strong hard-example focus without focal collapse.
     loss_type="poly",
-    label_smoothing=0.01,              # Built into PolyLoss for hard label steps
-
+    label_smoothing=0.01,  # Built into PolyLoss for hard label steps
     # --- Stage 1: LoRA adapter training (80 epochs, PEFT is cheap) ---
     epochs_peft=80,
     lr_peft=1e-4,
-    batch_size=4,                      # 518px ViT-H needs small batch
-    grad_accum=8,                      # effective batch = 32
+    batch_size=4,  # 518px ViT-H needs small batch
+    grad_accum=8,  # effective batch = 32
     warmup_ratio=0.05,
     weight_decay=0.05,
     lr_scheduler="cosine",
     grad_clip=1.0,
-
     # --- Stage 2: Full FT after LoRA merge (conservative) ---
     # 313 val images + high LR = overfit fast. Keep short and low LR.
     epochs_partial=12,
-    unfreeze_last_n=-1,                # All blocks
-    lr_partial=8e-6,                   # Conservative (not 3e-5)
+    unfreeze_last_n=-1,  # All blocks
+    lr_partial=8e-6,  # Conservative (not 3e-5)
     use_llrd=True,
-    llrd_decay=0.85,                   # Aggressive per-layer decay
-
+    llrd_decay=0.85,  # Aggressive per-layer decay
     # --- Augmentation ---
-    mixing_mode="cutmix",              # Soft label mixing (MediAug 2025: +2%)
-    use_heavy_aug=True,                # MotionBlur, Shadow, CoarseDropout, Fog
-    crop_scale_min=0.60,               # Aggressive crop
+    mixing_mode="cutmix",  # Soft label mixing (MediAug 2025: +2%)
+    use_heavy_aug=True,  # MotionBlur, Shadow, CoarseDropout, Fog
+    crop_scale_min=0.60,  # Aggressive crop
     use_coarse_dropout=True,
     use_blur=True,
-
     # --- Anti-overfitting pipeline ---
     # EMA: decay=0.999 scaled to effective batch 32 (NeurIPS 2023 formula)
     use_ema=True,
-    ema_decay=0.999,                   # NOT 0.9995 at batch 32
+    ema_decay=0.999,  # NOT 0.9995 at batch 32
     # Soup: uniform > greedy on same-run checkpoints (arxiv 2603.02181)
     soup_strategy="uniform",
-    save_top_k=8,                      # More ingredients = more stable soup
-
+    save_top_k=8,  # More ingredients = more stable soup
     # --- Calibration + TTA ---
     use_calibration=True,
-    calibration_method="enhanced",     # Venn-ABERS + Beta + Platt + ATS-CP
-    tta_eval="light",                  # orig + hflip during training eval
-    tta_infer="auto",                  # Full TTA only on uncertain samples
-
+    calibration_method="enhanced",  # Venn-ABERS + Beta + Platt + ATS-CP
+    tta_eval="light",  # orig + hflip during training eval
+    tta_infer="auto",  # Full TTA only on uncertain samples
     # --- Data splits ---
     val_model_split=0.05,
     val_calib_split=0.05,
-    test_split=0.10,                   # 10% held out for honest reporting
-
+    test_split=0.10,  # 10% held out for honest reporting
     # --- Infrastructure ---
     # torch_compile=False: PEFT LoRA r64 all-linear + DINOv3 embeddings
     # triggers inductor crash (PyTorch #148072). With suppress_errors it
@@ -439,7 +428,6 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     CRADIOV4_H,
     run_name="cradiov4h_apex",
     local_data_dir="clean_dataset",
-
     # --- PEFT: Same r64 all-linear strategy ---
     adapter_method="lora",
     lora_r=64,
@@ -447,61 +435,51 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     lora_dropout=0.05,
     target_modules="all-linear",
     use_rslora=True,
-
     # --- Resolution: C-RADIOv4 native 432px ---
     image_size=432,
     gradient_checkpointing=True,
-
     # --- Head ---
     pooling="cls_mean",
     head_dropout=0.15,
     drop_path_rate=0.1,
-
     # --- Loss ---
     loss_type="poly",
     label_smoothing=0.01,
-
     # --- Stage 1: LoRA (80 epochs) ---
     epochs_peft=80,
     lr_peft=1e-4,
-    batch_size=6,                      # 432px fits slightly larger batch
-    grad_accum=6,                      # effective batch = 36
+    batch_size=6,  # 432px fits slightly larger batch
+    grad_accum=6,  # effective batch = 36
     warmup_ratio=0.05,
     weight_decay=0.05,
     lr_scheduler="cosine",
     grad_clip=1.0,
-
     # --- Stage 2: Full FT after merge ---
     epochs_partial=12,
     unfreeze_last_n=-1,
     lr_partial=8e-6,
     use_llrd=True,
     llrd_decay=0.85,
-
     # --- Augmentation ---
     mixing_mode="cutmix",
     use_heavy_aug=True,
     crop_scale_min=0.60,
     use_coarse_dropout=True,
     use_blur=True,
-
     # --- Pipeline ---
     use_ema=True,
     ema_decay=0.999,
     soup_strategy="uniform",
     save_top_k=8,
-
     # --- Calibration + TTA ---
     use_calibration=True,
     calibration_method="enhanced",
     tta_eval="light",
     tta_infer="auto",
-
     # --- Data splits ---
     val_model_split=0.05,
     val_calib_split=0.05,
     test_split=0.10,
-
     # --- Infrastructure ---
     torch_compile=False,
     bf16=True,
@@ -515,9 +493,9 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
 EXPERIMENTS["dinov3h_apex_384"] = replace(
     EXPERIMENTS["dinov3h_apex"],
     run_name="dinov3h_apex_384",
-    image_size=384,                    # DINOv3 native 384px tier
+    image_size=384,  # DINOv3 native 384px tier
     batch_size=8,
-    grad_accum=4,                      # effective batch = 32
+    grad_accum=4,  # effective batch = 32
 )
 
 # -----------------------------------------------------------------------------
@@ -527,9 +505,109 @@ EXPERIMENTS["dinov3h_apex_384"] = replace(
 EXPERIMENTS["dinov3h_apex_448"] = replace(
     EXPERIMENTS["dinov3h_apex"],
     run_name="dinov3h_apex_448",
-    image_size=448,                    # Non-native but good tradeoff
+    image_size=448,  # Non-native but good tradeoff
     batch_size=6,
-    grad_accum=6,                      # effective batch = 36
+    grad_accum=6,  # effective batch = 36
+)
+
+
+# -----------------------------------------------------------------------------
+# SigLIP2-SO400M EXPERIMENTS
+# -----------------------------------------------------------------------------
+
+# Base preset for all SigLIP2 experiments (use replace() to derive variants)
+_siglip2_base = replace(
+    SIGLIP2_SO400M,
+    # HEAD
+    num_labels=2,
+    pooling="cls",
+    head_dropout=0.35,
+    label_smoothing=0.05,
+    gradient_checkpointing=True,
+    # STAGE 1: DoRA (frozen backbone)
+    epochs_smoke=1,
+    epochs_peft=40,
+    lr_peft=1e-4,
+    batch_size=16,
+    grad_accum=2,
+    warmup_ratio=0.08,
+    weight_decay=0.05,
+    lr_scheduler="constant",
+    grad_clip=1.0,
+    adam_epsilon=1e-7,
+    # STAGE 2: Partial unfreeze (last 6/27 blocks)
+    epochs_partial=20,
+    unfreeze_last_n=6,
+    lr_partial=5e-6,
+    use_llrd=True,
+    llrd_decay=0.85,
+    # LOSS
+    loss_type="poly",
+    poly_epsilon=2.0,
+    # AUGMENTATION — conservative for MAP head spatial sensitivity
+    mixing_mode="none",
+    crop_scale_min=0.75,
+    use_coarse_dropout=True,
+    use_blur=True,
+    use_heavy_aug=False,
+    # EMA
+    use_ema=True,
+    ema_decay=0.9998,
+    # SOUP
+    soup_strategy="greedy",
+    save_top_k=5,
+    # CALIBRATION
+    use_calibration=True,
+    calibration_method="temperature",
+    # TTA
+    tta_eval="light",
+    tta_infer="full",
+    tta_hflip=True,
+    # INFRASTRUCTURE
+    bf16=True,
+    torch_compile=True,
+    compile_mode="default",
+    early_stopping=15,
+    # DATA
+    local_data_dir="clean_dataset",
+    val_model_split=0.05,
+    val_calib_split=0.05,
+    test_split=0.10,
+    seed=42,
+    report_to="tensorboard",
+)
+
+# 13. SigLIP2 DoRA r=4, q+k projections (Adelaide 2026 — only SigLIP2 LoRA evidence)
+EXPERIMENTS["siglip2_apex_qk"] = replace(
+    _siglip2_base,
+    run_name="siglip2_apex_qk",
+    adapter_method="dora",
+    lora_r=4,
+    lora_alpha=8,
+    lora_dropout=0.05,
+    target_modules=["q_proj", "k_proj"],
+    use_rslora=False,
+)
+
+# 14. SigLIP2 DoRA r=4, o_proj+fc2 (Amazon Science 2026 ablation winner)
+#     Run IN PARALLEL with siglip2_apex_qk — winner is primary, loser is ensemble complement
+EXPERIMENTS["siglip2_apex_oproj"] = replace(
+    _siglip2_base,
+    run_name="siglip2_apex_oproj",
+    adapter_method="dora",
+    lora_r=4,
+    lora_alpha=8,
+    lora_dropout=0.05,
+    target_modules=["out_proj", "fc2"],
+    use_rslora=False,
+)
+
+# 15. SigLIP2 q+k + ZOD negatives (after apex confirms >95%)
+EXPERIMENTS["siglip2_apex_zod"] = replace(
+    EXPERIMENTS["siglip2_apex_qk"],
+    run_name="siglip2_apex_zod",
+    use_zod=True,
+    epochs_peft=50,
 )
 
 
@@ -537,22 +615,23 @@ EXPERIMENTS["dinov3h_apex_448"] = replace(
 # REGISTRY FUNCTIONS
 # =============================================================================
 
+
 def get_experiment(name: str) -> TrainConfig:
     """Get an experiment configuration by name.
-    
+
     This is the primary entry point for retrieving experiment configs.
     The returned config is a copy, so modifications won't affect the
     registry.
-    
+
     Args:
         name: Experiment identifier (e.g., 'dinov3_lora_baseline')
-        
+
     Returns:
         TrainConfig instance for the experiment
-        
+
     Raises:
         ValueError: If experiment name not found in registry
-        
+
     Example:
         >>> from roadwork_classifier.config import get_experiment
         >>> config = get_experiment("dinov3_lora_baseline")
@@ -561,11 +640,8 @@ def get_experiment(name: str) -> TrainConfig:
     """
     if name not in EXPERIMENTS:
         available = sorted(EXPERIMENTS.keys())
-        raise ValueError(
-            f"Unknown experiment: '{name}'\n"
-            f"Available experiments: {available}"
-        )
-    
+        raise ValueError(f"Unknown experiment: '{name}'\nAvailable experiments: {available}")
+
     # Return a copy so caller can modify without affecting registry
     return replace(EXPERIMENTS[name])
 
@@ -575,29 +651,29 @@ def list_experiments(
     backbones: list[str] | None = None,
 ) -> list[str]:
     """List available experiment names.
-    
+
     Args:
         filter_prefix: Only return experiments starting with this string
         backbones: Only return experiments using these backbones
-        
+
     Returns:
         List of experiment names
-        
+
     Example:
         >>> list_experiments()
         ['dinov3_lora_baseline', 'dinov3_lora_asl', ...]
-        
+
         >>> list_experiments(filter_prefix="dinov3_lora")
         ['dinov3_lora_baseline', 'dinov3_lora_asl', 'dinov3_lora_cutmix']
-        
+
         >>> list_experiments(backbones=["cradiov4"])
         ['cradiov4_full_ft', 'cradiov4_lora']
     """
     names = list(EXPERIMENTS.keys())
-    
+
     if filter_prefix:
         names = [n for n in names if n.startswith(filter_prefix)]
-    
+
     if backbones:
         filtered = []
         for name in names:
@@ -605,25 +681,25 @@ def list_experiments(
             if any(b in config.backbone_type for b in backbones):
                 filtered.append(name)
         names = filtered
-    
+
     return sorted(names)
 
 
 def get_experiment_info(name: str) -> dict[str, str | int | float]:
     """Get detailed information about an experiment.
-    
+
     Args:
         name: Experiment identifier
-        
+
     Returns:
         Dictionary with experiment metadata
-        
+
     Example:
         >>> info = get_experiment_info("dinov3_lora_baseline")
         >>> print(info["description"])
     """
     config = get_experiment(name)
-    
+
     return {
         "name": name,
         "run_name": config.run_name,
@@ -644,30 +720,25 @@ def get_experiment_info(name: str) -> dict[str, str | int | float]:
 
 def register_experiment(name: str, config: TrainConfig) -> None:
     """Register a new experiment configuration.
-    
+
     Allows runtime addition of experiments. Useful for:
     - Dynamic experiment generation
     - Plugin systems
     - Notebook-based experimentation
-    
+
     Args:
         name: Unique experiment identifier
         config: TrainConfig instance
-        
+
     Raises:
         ValueError: If name already exists (use override=True to replace)
-        
+
     Example:
         >>> from dataclasses import replace
         >>> my_config = replace(DINOV3_L16, run_name="my_exp", lora_r=32)
         >>> register_experiment("my_custom_exp", my_config)
     """
     if name in EXPERIMENTS:
-        raise ValueError(
-            f"Experiment '{name}' already exists. "
-            f"Use replace() to modify instead."
-        )
-    
+        raise ValueError(f"Experiment '{name}' already exists. Use replace() to modify instead.")
+
     EXPERIMENTS[name] = config
-
-

@@ -5,7 +5,7 @@ This module provides:
     - Training transforms with road-scene-safe augmentation
     - Evaluation transforms (deterministic)
     - Transform function factories for dataset.with_transform()
-    
+
 Albumentations 2.0+ Notes:
     - RandomResizedCrop takes size=(H, W) tuple, NOT height=/width=
     - CoarseDropout uses num_holes_range, hole_height_range, hole_width_range
@@ -25,6 +25,13 @@ if TYPE_CHECKING:
 # Lazy imports to avoid heavy dependencies at module load time
 _albumentations_available = None
 
+# Backbone-aware normalization parameters
+NORM_PARAMS: dict[str, dict[str, tuple[float, ...]]] = {
+    "siglip2": {"mean": (0.5, 0.5, 0.5), "std": (0.5, 0.5, 0.5)},
+    "dinov3": {"mean": (0.485, 0.456, 0.406), "std": (0.229, 0.224, 0.225)},
+    "cradiov4": {"mean": (0.485, 0.456, 0.406), "std": (0.229, 0.224, 0.225)},
+}
+
 
 def _check_albumentations():
     """Check if albumentations is installed."""
@@ -32,6 +39,7 @@ def _check_albumentations():
     if _albumentations_available is None:
         try:
             import albumentations as A
+
             _albumentations_available = True
         except ImportError:
             _albumentations_available = False
@@ -45,16 +53,16 @@ def build_train_transform(
     config: TrainConfig,
 ) -> Any:
     """Build training transform pipeline.
-    
+
     Args:
         image_mean: Normalization mean (from processor)
         image_std: Normalization std (from processor)
         size: Target image size (square)
         config: Training config with augmentation flags
-        
+
     Returns:
         Albumentations Compose object
-        
+
     Example:
         >>> transform = build_train_transform(
         ...     image_mean=(0.485, 0.456, 0.406),
@@ -64,16 +72,13 @@ def build_train_transform(
         ... )
     """
     if not _check_albumentations():
-        raise ImportError(
-            "albumentations is required. Install with: "
-            "pip install albumentations==2.0.8"
-        )
-    
+        raise ImportError("albumentations is required. Install with: pip install albumentations==2.0.8")
+
     import albumentations as A
     from albumentations.pytorch import ToTensorV2
-    
-    crop_scale_min = getattr(config, 'crop_scale_min', 0.65)
-    use_heavy_aug = getattr(config, 'use_heavy_aug', False)
+
+    crop_scale_min = getattr(config, "crop_scale_min", 0.65)
+    use_heavy_aug = getattr(config, "use_heavy_aug", False)
 
     transforms = []
 
@@ -88,15 +93,13 @@ def build_train_transform(
         )
     )
     transforms.append(A.HorizontalFlip(p=0.5))
-    transforms.append(A.VerticalFlip(p=0.3))        # validator: RandomVerticalFlip
-    transforms.append(A.Rotate(limit=20, p=0.4))    # validator: RandomRotation (±16.88°)
+    transforms.append(A.VerticalFlip(p=0.3))  # validator: RandomVerticalFlip
+    transforms.append(A.Rotate(limit=20, p=0.4))  # validator: RandomRotation (±16.88°)
 
     # ── RING 2: Dashcam domain robustness (always on) ────────────────
     # JPEG compression is critical — all dashcam images go through JPEG encode.
     # ICLR 2025: up to +20.9% on fine-grained classification.
-    transforms.append(
-        A.ImageCompression(quality_range=(65, 95), p=0.3)
-    )
+    transforms.append(A.ImageCompression(quality_range=(65, 95), p=0.3))
     transforms.append(
         A.RandomBrightnessContrast(
             brightness_limit=0.2,
@@ -155,7 +158,7 @@ def build_train_transform(
     # ── Normalize + tensor ───────────────────────────────────────────
     transforms.append(A.Normalize(mean=image_mean, std=image_std))
     transforms.append(ToTensorV2())
-    
+
     return A.Compose(transforms)
 
 
@@ -165,82 +168,79 @@ def build_eval_transform(
     size: int,
 ) -> Any:
     """Build evaluation transform pipeline (deterministic).
-    
+
     Args:
         image_mean: Normalization mean (from processor)
         image_std: Normalization std (from processor)
         size: Target image size
-        
+
     Returns:
         Albumentations Compose object
     """
     if not _check_albumentations():
-        raise ImportError(
-            "albumentations is required. Install with: "
-            "pip install albumentations==2.0.8"
-        )
-    
+        raise ImportError("albumentations is required. Install with: pip install albumentations==2.0.8")
+
     import albumentations as A
     from albumentations.pytorch import ToTensorV2
-    
-    return A.Compose([
-        A.SmallestMaxSize(max_size=size),
-        A.CenterCrop(height=size, width=size),
-        A.Normalize(mean=image_mean, std=image_std),
-        ToTensorV2(),
-    ])
+
+    return A.Compose(
+        [
+            A.SmallestMaxSize(max_size=size),
+            A.CenterCrop(height=size, width=size),
+            A.Normalize(mean=image_mean, std=image_std),
+            ToTensorV2(),
+        ]
+    )
 
 
-def make_transform_fn(
-    transform: Any,
-    split: str = "train"
-) -> Callable[[dict], dict]:
+def make_transform_fn(transform: Any, split: str = "train") -> Callable[[dict], dict]:
     """Create transform function compatible with dataset.with_transform().
-    
+
     This factory returns a function that can be passed to HF datasets
     .with_transform() for lazy on-the-fly augmentation.
-    
+
     Args:
         transform: Albumentations Compose object
         split: Split name (for debugging)
-        
+
     Returns:
         Transform function for dataset.with_transform()
-        
+
     Example:
         >>> train_transform = build_train_transform(...)
         >>> ds["train"] = ds["train"].with_transform(
         ...     make_transform_fn(train_transform, "train")
         ... )
     """
+
     def transform_fn(batch: dict) -> dict:
         """Apply transform to a batch of images.
-        
+
         Args:
             batch: Batch dict with 'image' key containing PIL images
-            
+
         Returns:
             Batch dict with 'pixel_values' key containing tensors
         """
         images = []
-        
+
         for img in batch["image"]:
             # Convert PIL to RGB numpy array
             rgb = img.convert("RGB")
             img_array = np.array(rgb)
-            
+
             # Apply albumentations transform
             augmented = transform(image=img_array)
             images.append(augmented["image"])
-        
+
         # Stack into batch tensor
         batch["pixel_values"] = images
-        
+
         # Remove original image to save memory
         del batch["image"]
-        
+
         return batch
-    
+
     return transform_fn
 
 
@@ -249,65 +249,66 @@ def make_tta_transform_fn(
     tta_transform: Any,
 ) -> Callable[[dict], dict]:
     """Create transform function for Test-Time Augmentation.
-    
+
     Returns multiple augmented versions of each image for TTA.
-    
+
     Args:
         base_transform: Base eval transform
         tta_transform: TTA augmentation transform
-        
+
     Returns:
         Transform function returning multiple views
     """
+
     def transform_fn(batch: dict) -> dict:
         """Apply both base and TTA transforms."""
         original_images = []
         tta_images = []
-        
+
         for img in batch["image"]:
             rgb = img.convert("RGB")
             img_array = np.array(rgb)
-            
+
             # Base transform
             base = base_transform(image=img_array)
             original_images.append(base["image"])
-            
+
             # TTA transform
             tta = tta_transform(image=img_array)
             tta_images.append(tta["image"])
-        
+
         batch["pixel_values"] = original_images
         batch["pixel_values_tta"] = tta_images
         del batch["image"]
-        
+
         return batch
-    
+
     return transform_fn
 
 
 def get_transform_summary(transform: Any) -> dict[str, Any]:
     """Get human-readable summary of transform pipeline.
-    
+
     Args:
         transform: Albumentations Compose object
-        
+
     Returns:
         Dictionary with transform information
     """
     if not hasattr(transform, "transforms"):
         return {"error": "Not an albumentations transform"}
-    
+
     info = {
         "num_transforms": len(transform.transforms),
         "transforms": [],
     }
-    
+
     for t in transform.transforms:
         t_info = {
             "name": t.__class__.__name__,
             "p": getattr(t, "p", 1.0),
         }
-        
+
         # Add relevant parameters
         if hasattr(t, "size"):
             t_info["size"] = t.size
@@ -317,7 +318,7 @@ def get_transform_summary(transform: Any) -> dict[str, Any]:
             t_info["brightness_limit"] = t.brightness_limit
         if hasattr(t, "contrast_limit"):
             t_info["contrast_limit"] = t.contrast_limit
-        
+
         info["transforms"].append(t_info)
-    
+
     return info

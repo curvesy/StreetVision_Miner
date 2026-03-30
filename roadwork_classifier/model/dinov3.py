@@ -26,16 +26,16 @@ if TYPE_CHECKING:
 
 class DINOv3Classifier(nn.Module):
     """Custom DINOv3 classifier with flexible pooling strategies.
-    
+
     This class wraps a DINOv3 ViT backbone and adds a classification head.
     It supports three pooling strategies:
         - "cls": Use CLS token only
         - "mean": Mean of patch tokens (excludes CLS + registers)
         - "cls_mean": Concat CLS + mean of patches
-    
+
     Args:
         config: Training configuration with model_name, pooling, etc.
-        
+
     Example:
         >>> from roadwork_classifier.config import TrainConfig
         >>> config = TrainConfig(model_name="facebook/dinov3-vitl16-pretrain-lvd1689m")
@@ -43,17 +43,18 @@ class DINOv3Classifier(nn.Module):
         >>> outputs = model(pixel_values=torch.randn(2, 3, 224, 224))
         >>> print(outputs.logits.shape)  # [2, 2]
     """
-    
+
     def __init__(self, config: TrainConfig):
         super().__init__()
 
         self.training_loss_fn: nn.Module | None = None  # Injected by trainer_factory
 
         self.pooling: Literal["cls", "mean", "cls_mean"] = getattr(config, "pooling", "cls")
-        
+
         # Load backbone with bfloat16 for memory efficiency
         # Wire drop_path_rate from config to backbone (affects dinov3h_final, dinov3h_max_dora)
         from transformers import AutoConfig
+
         backbone_config = AutoConfig.from_pretrained(config.model_name)
         drop_path = getattr(config, "drop_path_rate", 0.0)
         if drop_path > 0.0 and hasattr(backbone_config, "drop_path_rate"):
@@ -63,16 +64,18 @@ class DINOv3Classifier(nn.Module):
             config=backbone_config,
             dtype=torch.bfloat16,
         )
-        
+
         # Read register count from loaded config (not hardcoded)
         # DINOv3 ViT-B/L both have 4, but read dynamically for safety
         self.num_registers = getattr(self.backbone.config, "num_register_tokens", 4)
-        
+
         # Get hidden size (1024 for ViT-L, 768 for ViT-B)
         hidden_size = self.backbone.config.hidden_size
-        
+
         # Attention pooling: learned weighted average of patch tokens
         self.attn_pool = nn.Linear(hidden_size, 1)
+        nn.init.zeros_(self.attn_pool.weight)
+        nn.init.zeros_(self.attn_pool.bias)
 
         # Determine head input size based on pooling
         if self.pooling == "cls_mean":
@@ -89,7 +92,7 @@ class DINOv3Classifier(nn.Module):
             nn.Dropout(p=config.head_dropout),
             nn.Linear(256, config.num_labels),
         )
-    
+
     def gradient_checkpointing_enable(self, gradient_checkpointing_kwargs=None):
         """Delegate to backbone (required by HF Trainer)."""
         self.backbone.gradient_checkpointing_enable(gradient_checkpointing_kwargs=gradient_checkpointing_kwargs)
@@ -105,17 +108,17 @@ class DINOv3Classifier(nn.Module):
         **kwargs,
     ) -> SequenceClassifierOutput:
         """Forward pass.
-        
+
         Args:
             pixel_values: Input images [B, C, H, W]
             labels: Optional labels for loss computation
-            
+
         Returns:
             SequenceClassifierOutput with logits
         """
         # Forward through backbone
         outputs = self.backbone(pixel_values=pixel_values)
-        
+
         # Pooling logic
         if self.pooling == "cls":
             # Use pooler_output when available, else first token
@@ -123,7 +126,7 @@ class DINOv3Classifier(nn.Module):
                 pooled = outputs.pooler_output
             else:
                 pooled = outputs.last_hidden_state[:, 0]
-                
+
         elif self.pooling == "mean":
             # Attention-weighted pooling of patch tokens
             patch_tokens = outputs.last_hidden_state[:, 1 + self.num_registers :]
@@ -135,17 +138,17 @@ class DINOv3Classifier(nn.Module):
             # CLS token + attention-pooled patches
             cls_token = outputs.last_hidden_state[:, 0]
             patch_tokens = outputs.last_hidden_state[:, 1 + self.num_registers :]
-            attn_scores = self.attn_pool(patch_tokens)           # [B, N, 1]
-            attn_weights = torch.softmax(attn_scores, dim=1)     # [B, N, 1]
-            attn_pooled = (attn_weights * patch_tokens).sum(1)   # [B, D]
-            pooled = torch.cat([cls_token, attn_pooled], dim=-1) # [B, 2*D]
-            
+            attn_scores = self.attn_pool(patch_tokens)  # [B, N, 1]
+            attn_weights = torch.softmax(attn_scores, dim=1)  # [B, N, 1]
+            attn_pooled = (attn_weights * patch_tokens).sum(1)  # [B, D]
+            pooled = torch.cat([cls_token, attn_pooled], dim=-1)  # [B, 2*D]
+
         else:
             raise ValueError(f"Unknown pooling: {self.pooling}")
-        
+
         # Cast to float32 for classifier (bfloat16 backbone → float32 head)
         pooled = pooled.float()
-        
+
         # Classification
         logits = self.classifier(pooled)
 
@@ -159,10 +162,10 @@ class DINOv3Classifier(nn.Module):
 
 def build_dinov3(config: TrainConfig) -> tuple[AutoImageProcessor, DINOv3Classifier]:
     """Build DINOv3 processor and model.
-    
+
     Args:
         config: Training configuration
-        
+
     Returns:
         Tuple of (processor, model)
     """
@@ -189,10 +192,7 @@ def _get_backbone(model):
             backbone = inner.model.backbone
 
     if backbone is None:
-        raise AttributeError(
-            f"Cannot find backbone. Top-level attrs: "
-            f"{[n for n, _ in model.named_children()]}"
-        )
+        raise AttributeError(f"Cannot find backbone. Top-level attrs: {[n for n, _ in model.named_children()]}")
 
     # Unwrap PeftModel → get underlying model
     if hasattr(backbone, "base_model") and hasattr(backbone.base_model, "model"):
@@ -215,10 +215,7 @@ def _get_encoder_layers(backbone):
     # Some models: backbone.layers
     if hasattr(backbone, "layers"):
         return backbone.layers
-    raise ValueError(
-        f"Cannot find encoder layers. Backbone children: "
-        f"{[n for n, _ in backbone.named_children()]}"
-    )
+    raise ValueError(f"Cannot find encoder layers. Backbone children: {[n for n, _ in backbone.named_children()]}")
 
 
 def freeze_backbone(model) -> None:

@@ -30,9 +30,7 @@ class _RoadworkTrainer(Trainer):
     """
 
     def prediction_step(self, model, inputs, prediction_loss_only, ignore_keys=None):
-        loss, logits, labels = super().prediction_step(
-            model, inputs, prediction_loss_only, ignore_keys=ignore_keys
-        )
+        loss, logits, labels = super().prediction_step(model, inputs, prediction_loss_only, ignore_keys=ignore_keys)
         if labels is not None:
             # CutMix collator may produce soft labels [B, 2] during eval
             # if the callback guard didn't fire. Convert to hard [B] via argmax.
@@ -66,16 +64,19 @@ def _build_llrd_param_groups(model, base_lr: float, decay: float, weight_decay: 
         if not param.requires_grad:
             continue
         if "classifier" in name or "head" in name or "pooler" in name:
-            param_groups.append({
-                "params": [param], "lr": base_lr,
-                "weight_decay": 0.0 if "bias" in name else weight_decay,
-            })
+            param_groups.append(
+                {
+                    "params": [param],
+                    "lr": base_lr,
+                    "weight_decay": 0.0 if "bias" in name else weight_decay,
+                }
+            )
             assigned.add(id(param))
 
     # Encoder layers — decayed LR (top layer = decay^1, bottom = decay^N)
     for layer_idx, layer in enumerate(layers):
         depth_from_top = num_layers - layer_idx  # N for bottom, 1 for top
-        lr = base_lr * (decay ** depth_from_top)
+        lr = base_lr * (decay**depth_from_top)
         layer_params = [p for p in layer.parameters() if p.requires_grad and id(p) not in assigned]
         if layer_params:
             param_groups.append({"params": layer_params, "lr": lr, "weight_decay": weight_decay})
@@ -90,8 +91,7 @@ def _build_llrd_param_groups(model, base_lr: float, decay: float, weight_decay: 
     # Log LR range
     lrs = [g["lr"] for g in param_groups]
     total_params = sum(p.numel() for g in param_groups for p in g["params"])
-    print(f"LLRD: {len(param_groups)} groups, LR range [{min(lrs):.2e}, {max(lrs):.2e}], "
-          f"{total_params:,} params")
+    print(f"LLRD: {len(param_groups)} groups, LR range [{min(lrs):.2e}, {max(lrs):.2e}], {total_params:,} params")
 
     return param_groups
 
@@ -105,9 +105,9 @@ def build_trainer(
     stage: str = "peft",
 ) -> Trainer:
     """Build HF Trainer using v5 compute_loss_func hook.
-    
+
     No subclassing needed - uses native Trainer with callbacks and hooks.
-    
+
     Args:
         model: Model to train
         config: TrainConfig with all hyperparameters
@@ -115,7 +115,7 @@ def build_trainer(
         val_dataset: Validation dataset
         compute_metrics_fn: Metrics function for evaluation
         stage: Training stage ('smoke', 'peft', 'partial')
-        
+
     Returns:
         Configured HF Trainer
     """
@@ -123,7 +123,7 @@ def build_trainer(
     # Loss lives inside model.forward() so Trainer's prediction_step works
     # correctly for both training AND eval (compute_loss_func breaks eval metrics).
     loss_fn = build_loss(config)
-    
+
     # Determine training epochs and LR based on stage
     if stage == "smoke":
         num_epochs = config.epochs_smoke
@@ -137,7 +137,7 @@ def build_trainer(
         num_epochs = config.epochs_peft
         learning_rate = config.lr_peft
         torch_compile = config.torch_compile
-    
+
     # Training arguments
     args = TrainingArguments(
         output_dir=f"{config.output_root}/{config.run_name}",
@@ -153,25 +153,24 @@ def build_trainer(
         adam_beta2=0.999,
         adam_epsilon=config.adam_epsilon,
         max_grad_norm=config.grad_clip,
-        warmup_steps=max(1, int(
-            config.warmup_ratio * num_epochs * len(train_dataset)
-            / (config.batch_size * config.grad_accum)
-        )),
-        lr_scheduler_type=config.lr_scheduler,
-        
+        warmup_steps=max(
+            1, int(config.warmup_ratio * num_epochs * len(train_dataset) / (config.batch_size * config.grad_accum))
+        ),
+        lr_scheduler_type=(
+            "constant_with_warmup"
+            if config.lr_scheduler == "constant" and config.warmup_ratio > 0
+            else config.lr_scheduler
+        ),
         # Mixed precision — bf16 preferred on A100/H100; fp16 off by default
         bf16=config.bf16,
         fp16=False,
-        
         # torch.compile
         torch_compile=torch_compile,
         torch_compile_mode=config.compile_mode if torch_compile else "default",
-        
         # Data loading
         dataloader_num_workers=min(8, multiprocessing.cpu_count()),
         dataloader_pin_memory=True,
         dataloader_persistent_workers=True,
-        
         # Evaluation and checkpointing
         eval_strategy="epoch",
         save_strategy="epoch",
@@ -179,29 +178,26 @@ def build_trainer(
         logging_steps=50,
         save_total_limit=config.save_top_k,
         load_best_model_at_end=True,
-        metric_for_best_model="eval_mcc",  # MCC is robust to imbalance
+        metric_for_best_model="eval_auroc",  # threshold-independent, stable across epochs
         greater_is_better=True,
-        
         # Reproducibility
         seed=config.seed,
         data_seed=config.seed,
-        
         # Misc
         remove_unused_columns=False,
         report_to=config.report_to,
-        
         # Disable some defaults for cleaner logs
         disable_tqdm=False,
     )
-    
+
     # Callbacks
     callbacks = []
     if config.early_stopping > 0:
         callbacks.append(EarlyStoppingCallback(early_stopping_patience=config.early_stopping))
-    
+
     if config.use_ema:
         callbacks.append(EMACallback(decay=config.ema_decay))
-    
+
     # Data collator for CutMix/MixUp (training only — eval uses hard labels)
     collator = None
     if config.mixing_mode != "none":
@@ -227,30 +223,25 @@ def build_trainer(
                 collator.training = True
 
         callbacks.append(_MixingEvalGuard())
-    
+
     # preprocess_logits_for_metrics: detach + cpu to free GPU memory
     # Labels are already fixed in _RoadworkTrainer.prediction_step
     def preprocess_logits_for_metrics(logits, labels):
         if isinstance(logits, tuple):
             logits = logits[0]
         return logits.detach().cpu()
-    
+
     # LLRD optimizer — apply whenever use_llrd=True and backbone is unfrozen
     # (adapter_method="none" means full FT from epoch 1, needs LLRD too)
     optimizers = (None, None)  # default: let Trainer build optimizer + scheduler
     has_unfrozen_backbone = (
         config.adapter_method == "none"  # full FT — backbone always unfrozen
-        or stage == "partial"            # Stage 2 — backbone unfrozen after merge
+        or stage == "partial"  # Stage 2 — backbone unfrozen after merge
     )
     if getattr(config, "use_llrd", False) and has_unfrozen_backbone:
-        param_groups = _build_llrd_param_groups(
-            model, learning_rate, config.llrd_decay, config.weight_decay
-        )
-        optimizer = torch.optim.AdamW(
-            param_groups,
-            betas=(0.9, 0.999),
-            eps=config.adam_epsilon,
-        )
+        # SigLIP2 paper: weight decay hurts finetuning of pretrained weights
+        backbone_wd = 0.0 if config.backbone_type == "siglip2" else config.weight_decay
+        param_groups = _build_llrd_param_groups(model, learning_rate, config.llrd_decay, backbone_wd)
         optimizers = (optimizer, None)  # scheduler still built by Trainer
 
     # Inject loss into model so forward() computes it — Trainer-native pattern

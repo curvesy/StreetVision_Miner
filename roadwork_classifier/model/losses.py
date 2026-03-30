@@ -60,7 +60,8 @@ class PolyLoss(nn.Module):
         else:
             # Hard integer labels [B]
             ce = F.cross_entropy(
-                logits, labels.long(),
+                logits,
+                labels.long(),
                 label_smoothing=self.ls,
                 reduction="none",
             )
@@ -77,19 +78,19 @@ class PolyLoss(nn.Module):
 
 class FocalLoss(nn.Module):
     """Focal Loss for imbalanced classification.
-    
+
     Down-weights easy examples and focuses on hard negatives.
     Automatically detects hard vs soft labels.
-    
+
     Args:
         alpha: Weighting factor for rare class
         gamma: Focusing parameter (higher = more focus on hard examples)
         label_smoothing: Label smoothing epsilon
-        
+
     Reference:
         Lin et al. "Focal Loss for Dense Object Detection" ICCV 2017
     """
-    
+
     def __init__(
         self,
         alpha: float = 0.25,
@@ -100,7 +101,7 @@ class FocalLoss(nn.Module):
         self.alpha = alpha
         self.gamma = gamma
         self.label_smoothing = label_smoothing
-    
+
     def forward(
         self,
         logits: torch.Tensor,
@@ -108,22 +109,22 @@ class FocalLoss(nn.Module):
         reduction: str = "mean",
     ) -> torch.Tensor:
         """Compute focal loss.
-        
+
         Args:
             logits: Model outputs [B, num_classes]
             labels: Hard labels [B] or soft labels [B, num_classes]
             reduction: "mean", "sum", or "none"
-            
+
         Returns:
             Focal loss scalar
         """
         # Detect soft labels (from CutMix/MixUp)
         if labels.dtype == torch.float32 and labels.dim() > 1:
             return self._soft_focal(logits, labels, reduction)
-        
+
         # Hard labels
         return self._hard_focal(logits, labels, reduction)
-    
+
     def _hard_focal(
         self,
         logits: torch.Tensor,
@@ -135,29 +136,25 @@ class FocalLoss(nn.Module):
         if self.label_smoothing > 0:
             num_classes = logits.size(-1)
             smooth = torch.full_like(logits, self.label_smoothing / num_classes)
-            smooth.scatter_(
-                1,
-                labels.unsqueeze(1),
-                1.0 - self.label_smoothing + self.label_smoothing / num_classes
-            )
+            smooth.scatter_(1, labels.unsqueeze(1), 1.0 - self.label_smoothing + self.label_smoothing / num_classes)
             return self._soft_focal(logits, smooth, reduction)
-        
+
         # Standard cross-entropy
         ce = F.cross_entropy(logits, labels, reduction="none")
-        
+
         # Focal weighting: (1 - pt)^gamma
         pt = torch.exp(-ce)
         focal_weight = self.alpha * (1 - pt) ** self.gamma
-        
+
         loss = focal_weight * ce
-        
+
         if reduction == "sum":
             return loss.sum()
         elif reduction == "mean":
             return loss.mean()
         else:  # none
             return loss
-    
+
     def _soft_focal(
         self,
         logits: torch.Tensor,
@@ -168,13 +165,13 @@ class FocalLoss(nn.Module):
         # Manual cross-entropy with soft labels
         log_probs = F.log_softmax(logits, dim=-1)
         ce = -(soft_labels * log_probs).sum(dim=-1)
-        
+
         # Focal weighting
         probs = torch.exp(-ce)
         focal_weight = self.alpha * (1 - probs) ** self.gamma
-        
+
         loss = focal_weight * ce
-        
+
         if reduction == "sum":
             return loss.sum()
         elif reduction == "mean":
@@ -201,7 +198,8 @@ class _WeightedCE(nn.Module):
 
     def forward(self, logits: torch.Tensor, labels: torch.Tensor, reduction: str = "mean") -> torch.Tensor:
         return F.cross_entropy(
-            logits, labels,
+            logits,
+            labels,
             weight=self.weights,
             label_smoothing=self.label_smoothing,
             reduction=reduction,
@@ -210,16 +208,16 @@ class _WeightedCE(nn.Module):
 
 def build_loss(config: TrainConfig) -> nn.Module:
     """Build loss function from config.
-    
+
     Args:
         config: Training configuration
-        
+
     Returns:
         Loss module
     """
     if config.loss_type == "poly":
         return PolyLoss(
-            epsilon=2.0,
+            epsilon=getattr(config, "poly_epsilon", 2.0),
             label_smoothing=config.label_smoothing,
         )
 
@@ -235,26 +233,25 @@ def build_loss(config: TrainConfig) -> nn.Module:
         # AsymmetricLossSingleLabel uses softmax (correct for single-label)
         # AsymmetricLossMultiLabel uses sigmoid (for multi-label only)
         from timm.loss import AsymmetricLossSingleLabel
+
         return AsymmetricLossSingleLabel(
-            gamma_pos=getattr(config, 'asl_gamma_pos', 1.0),
-            gamma_neg=getattr(config, 'asl_gamma_neg', 4.0),
-            eps=0.1,
+            gamma_pos=getattr(config, "asl_gamma_pos", 1.0),
+            gamma_neg=getattr(config, "asl_gamma_neg", 4.0),
+            eps=getattr(config, "label_smoothing", 0.05),
         )
-    
+
     elif config.loss_type == "ce":
-        return nn.CrossEntropyLoss(
-            label_smoothing=config.label_smoothing
-        )
-    
+        return nn.CrossEntropyLoss(label_smoothing=config.label_smoothing)
+
     elif config.loss_type == "weighted_ce":
         # Dynamic weights based on dataset composition
         # With ZOD negatives: ~61/39 split. Without: ~80/20.
-        pos_ratio = 0.61 if getattr(config, 'use_zod', False) else 0.80
+        pos_ratio = 0.61 if getattr(config, "use_zod", False) else 0.80
         neg_ratio = 1.0 - pos_ratio
         weights = torch.tensor([1.0 / pos_ratio, 1.0 / neg_ratio])
         weights = weights / weights.sum()
         return _WeightedCE(weights, config.label_smoothing)
-    
+
     else:
         raise ValueError(f"Unknown loss_type: {config.loss_type}")
 

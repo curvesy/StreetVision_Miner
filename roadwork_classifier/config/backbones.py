@@ -8,7 +8,7 @@ base configurations for experiments via `dataclasses.replace()`.
 Example:
     >>> from dataclasses import replace
     >>> from roadwork_classifier.config.backbones import DINOV3_L16
-    >>> 
+    >>>
     >>> # Create custom config from preset
     >>> my_config = replace(
     ...     DINOV3_L16,
@@ -172,21 +172,58 @@ Characteristics:
 
 
 # =============================================================================
+# SigLIP2 CONFIGURATIONS
+# =============================================================================
+
+SIGLIP2_SO400M: Final[TrainConfig] = TrainConfig(
+    model_name="google/siglip2-so400m-patch14-384",
+    backbone_type="siglip2",
+    image_size=384,
+    drop_path_rate=0.0,
+    target_modules="auto",
+    pooling="cls",
+    run_name="_siglip2_base_preset_",
+)
+"""SigLIP2-SO400M/16 preset - 2026 research-verified primary backbone.
+
+Characteristics:
+    - 412M parameters (backbone only)
+    - Hidden size: 1152
+    - Patch size: 14x14
+    - 27 transformer blocks
+    - NO CLS token — uses MAP head (pooler_output)
+    - Normalization: mean=(0.5,0.5,0.5), std=(0.5,0.5,0.5)
+    - Pretrained on billions of image-text pairs (sigmoid contrastive)
+    - Wins 6-7/7 benchmarks vs DINOv3, CLIP, Perception Encoder
+
+Best for:
+    - Roadwork detection (semantic question — text grounding helps)
+    - Limited data fine-tuning (DoRA r=4, q+k validated by Adelaide 2026)
+    - Production deployment (2x smaller than DINOv3-H)
+
+VRAM Requirements:
+    - Training (PEFT DoRA r=4): ~16-24GB at 384px
+    - Inference: ~4-8GB
+"""
+
+
+# =============================================================================
 # UTILITY FUNCTIONS
 # =============================================================================
 
+
 def get_backbone_preset(name: str) -> TrainConfig:
     """Get a backbone preset by name.
-    
+
     Args:
         name: Preset name (e.g., 'dinov3_l16', 'cradiov4_h')
-        
+
     Returns:
         TrainConfig preset instance
-        
+
     Raises:
         ValueError: If preset name not recognized
-        
+
     Example:
         >>> preset = get_backbone_preset("dinov3_l16")
         >>> print(preset.model_name)
@@ -200,34 +237,33 @@ def get_backbone_preset(name: str) -> TrainConfig:
         "dinov3-l16": DINOV3_L16,  # Alias
         "dinov3-b16": DINOV3_B16,  # Alias
         "dinov3-h16": DINOV3_H16,  # Alias
-        
         # C-RADIOv4 variants
         "cradiov4_h": CRADIOV4_H,
         "cradiov4_l": CRADIOV4_L,
         "cradiov4-h": CRADIOV4_H,  # Alias
         "cradiov4-l": CRADIOV4_L,  # Alias
-        "c-radio-h": CRADIOV4_H,   # Alias
-        "c-radio-l": CRADIOV4_L,   # Alias
+        "c-radio-h": CRADIOV4_H,  # Alias
+        "c-radio-l": CRADIOV4_L,  # Alias
+        # SigLIP2 variants
+        "siglip2_so400m": SIGLIP2_SO400M,
+        "siglip2-so400m": SIGLIP2_SO400M,  # Alias
     }
-    
+
     name_lower = name.lower().strip()
     if name_lower not in presets:
         available = sorted(set(presets.keys()))
-        raise ValueError(
-            f"Unknown backbone preset: '{name}'. "
-            f"Available: {available}"
-        )
-    
+        raise ValueError(f"Unknown backbone preset: '{name}'. Available: {available}")
+
     # Return a copy so modifications don't affect the original
     return replace(presets[name_lower])
 
 
 def list_backbone_presets() -> dict[str, str]:
     """List all available backbone presets with descriptions.
-    
+
     Returns:
         Dictionary mapping preset names to descriptions
-        
+
     Example:
         >>> presets = list_backbone_presets()
         >>> for name, desc in presets.items():
@@ -244,10 +280,10 @@ def list_backbone_presets() -> dict[str, str]:
 
 def get_backbone_info(preset: TrainConfig) -> dict:
     """Get detailed information about a backbone preset.
-    
+
     Args:
         preset: TrainConfig preset instance
-        
+
     Returns:
         Dictionary with backbone metadata
     """
@@ -259,26 +295,26 @@ def get_backbone_info(preset: TrainConfig) -> dict:
         "nvidia/C-RADIOv4-H": "653M",
         "nvidia/C-RADIOv4-L": "~300M",
     }
-    
+
     hidden_sizes = {
         "dinov3": {"l16": 1024, "b16": 768, "h16": 1280},
         "cradiov4": {"h": 1280, "l": 768},
     }
-    
+
     model_key = preset.model_name.lower()
     backbone = preset.backbone_type.lower()
-    
+
     # Extract variant (l16, b16, etc.)
     variant = None
     for v in ["h16", "l16", "b16", "h", "l"]:
         if v in model_key:
             variant = v
             break
-    
+
     hidden_size = None
     if backbone in hidden_sizes and variant in hidden_sizes[backbone]:
         hidden_size = hidden_sizes[backbone][variant]
-    
+
     return {
         "model_name": preset.model_name,
         "backbone_type": preset.backbone_type,

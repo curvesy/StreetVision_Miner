@@ -34,6 +34,7 @@ torch.backends.cudnn.allow_tf32 = True
 # fall back to eager mode instead of crashing the entire run.
 # This is PyTorch's official recommendation for production training.
 import torch._dynamo
+
 torch._dynamo.config.suppress_errors = True
 
 from ..config.experiments import get_experiment
@@ -49,6 +50,7 @@ from ..model.dinov3 import (
     unfreeze_backbone,
     unfreeze_last_n_blocks,
 )
+from ..model.siglip2 import SigLIP2Classifier
 from ..model.soup import greedy_soup_peft, uniform_soup_peft
 from ..model.ema import EMACallback
 from .metrics import compute_metrics, _softmax
@@ -62,14 +64,14 @@ def _save_versions(run_dir: Path):
     import transformers
     import peft
     import datasets
-    
+
     versions = {
         "torch": torch.__version__,
         "transformers": transformers.__version__,
         "peft": peft.__version__,
         "datasets": datasets.__version__,
     }
-    
+
     with open(run_dir / "versions.json", "w") as f:
         json.dump(versions, f, indent=2)
 
@@ -80,20 +82,19 @@ def _check_smoke_passed(metrics: dict, config: TrainConfig, model) -> bool:
         (metrics.get("eval_loss", 99) < 10, "Loss exploded"),
         ("eval_mcc" in metrics, "MCC metric missing"),
         ("eval_balanced_accuracy" in metrics, "balanced_accuracy missing"),
-        (isinstance(model, DINOv3Classifier), "Model is not DINOv3Classifier"),
+        (isinstance(model, (DINOv3Classifier, SigLIP2Classifier)), "Model is not a supported classifier"),
         (hasattr(model, "backbone"), "Model missing backbone"),
         (hasattr(model, "classifier"), "Model missing classifier"),
-        (any(p.requires_grad for p in model.classifier.parameters()),
-         "Classifier head not trainable"),
+        (any(p.requires_grad for p in model.classifier.parameters()), "Classifier head not trainable"),
         (config.num_labels == 2, "Wrong num_labels"),
         (config.loss_type in ("focal", "asl", "ce", "weighted_ce", "poly"), "Unknown loss_type"),
     ]
-    
+
     for passed, msg in checks:
         if not passed:
             print(f"SMOKE CHECK FAILED: {msg}")
             return False
-    
+
     return True
 
 
@@ -113,10 +114,7 @@ def _load_full_model(model, path: Path) -> None:
 
 def _find_latest_checkpoint(run_dir: Path) -> str | None:
     """Find the latest checkpoint-N directory for resume."""
-    ckpts = sorted(
-        run_dir.glob("checkpoint-*"),
-        key=lambda p: int(p.name.split("-")[1])
-    )
+    ckpts = sorted(run_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[1]))
     return str(ckpts[-1]) if ckpts else None
 
 
@@ -143,12 +141,12 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
     ds = load_natix(config)
 
     splits_info = {
-        'train': len(ds['train']),
-        'val_model': len(ds['val_model']),
-        'val_calib': len(ds['val_calib']),
+        "train": len(ds["train"]),
+        "val_model": len(ds["val_model"]),
+        "val_calib": len(ds["val_calib"]),
     }
     if "test" in ds and len(ds["test"]) > 0:
-        splits_info['test'] = len(ds['test'])
+        splits_info["test"] = len(ds["test"])
     print(f"Dataset splits: {splits_info}")
 
     # === Build model ===
@@ -157,9 +155,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
 
     # === Build transforms ===
     size = config.image_size
-    train_tf = build_train_transform(
-        processor.image_mean, processor.image_std, size, config
-    )
+    train_tf = build_train_transform(processor.image_mean, processor.image_std, size, config)
     eval_tf = build_eval_transform(processor.image_mean, processor.image_std, size)
 
     # Print augmentation summary for verification
@@ -190,10 +186,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
             run_name=f"{config.run_name}_smoke",
         )
 
-        trainer = build_trainer(
-            smoke_model, smoke_config, ds["train"], ds["val_model"],
-            compute_metrics, stage="smoke"
-        )
+        trainer = build_trainer(smoke_model, smoke_config, ds["train"], ds["val_model"], compute_metrics, stage="smoke")
         trainer.train()
 
         smoke_metrics = trainer.evaluate(eval_dataset=ds["val_model"])
@@ -212,6 +205,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
 
         # Clean up smoke artifacts
         import shutil
+
         smoke_dir = run_dir.parent / f"{config.run_name}_smoke"
         if smoke_dir.exists():
             shutil.rmtree(smoke_dir)
@@ -272,10 +266,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
             except Exception as e:
                 print(f"EVA initialization failed (continuing with default): {e}")
 
-        trainer = build_trainer(
-            model, config, ds["train"], ds["val_model"],
-            compute_metrics, stage="peft"
-        )
+        trainer = build_trainer(model, config, ds["train"], ds["val_model"], compute_metrics, stage="peft")
 
         resume_ckpt = _find_latest_checkpoint(run_dir)
         if resume_ckpt:
@@ -307,7 +298,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         # Stage 1 done — load fresh model (no apply_adapter to avoid double wrap)
         print("Stage 1 already complete — loading saved model.")
         processor, model = build_model(config)
-        need_stage2 = (config.epochs_partial > 0 and config.unfreeze_last_n != 0)
+        need_stage2 = config.epochs_partial > 0 and config.unfreeze_last_n != 0
         if config.adapter_method != "none":
             # Keep PEFT wrapper if Stage 2 needs to train; merge otherwise
             model = load_peft_model(model, str(run_dir / "stage1_best"), merge=not need_stage2)
@@ -333,10 +324,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         partial_dir = Path(config.output_root) / f"{config.run_name}_partial"
         partial_dir.mkdir(parents=True, exist_ok=True)
 
-        trainer = build_trainer(
-            model, partial_config, ds["train"], ds["val_model"],
-            compute_metrics, stage="partial"
-        )
+        trainer = build_trainer(model, partial_config, ds["train"], ds["val_model"], compute_metrics, stage="partial")
 
         resume_ckpt = _find_latest_checkpoint(partial_dir)
         if resume_ckpt:
@@ -354,16 +342,13 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         with open(stage2_sentinel, "w") as f:
             json.dump({"complete": True, "metrics": val_metrics}, f, indent=2)
 
-        print(
-            f"Stage 2 complete: "
-            f"val_bal_acc={val_metrics.get('eval_balanced_accuracy', 'N/A'):.4f}"
-        )
+        print(f"Stage 2 complete: val_bal_acc={val_metrics.get('eval_balanced_accuracy', 'N/A'):.4f}")
 
     elif config.epochs_partial > 0 and stage2_sentinel.exists():
         print("Stage 2 already complete — loading saved model.")
         processor, model = build_model(config)
         _load_full_model(model, run_dir / "stage2_partial")
-    
+
     # === Calibration (on val_calib, NOT val_model) ===
     calibrator = None
     if config.use_calibration:
@@ -372,6 +357,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
 
         if cal_method == "enhanced":
             from .calibration import EnhancedCalibrator
+
             calibrator = EnhancedCalibrator(
                 use_venn_abers=True,
                 use_beta=True,
@@ -387,52 +373,45 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
                 use_platt=True,
                 use_atscp=True,
             )
-        
+
         evaluator = Evaluator(model, processor, config, calibrator=calibrator)
-        
+
         # Collect logits on calibration set
         cal_logits, cal_labels, cal_domains = evaluator.collect_logits(ds["val_calib"])
         cal_probs = _softmax(cal_logits)[:, 1]
-        
+
         # Fit calibrator (EnhancedCalibrator doesn't take domains)
         if cal_method == "enhanced":
             calibrator.fit(cal_probs, cal_labels, cal_logits)
         else:
             calibrator.fit(cal_probs, cal_labels, cal_domains, cal_logits)
-        
+
         # Save calibrator
         import pickle
+
         with open(run_dir / "calibrator.pkl", "wb") as f:
             pickle.dump(calibrator, f)
-        
+
         # Run eval matrix to select best calibration policy
         eval_results = evaluator.run_eval_matrix(ds["val_calib"], str(run_dir))
-        
+
         # Save threshold
-        best_threshold = eval_results.get(
-            "cal_no_tta", eval_results["raw_no_tta"]
-        )["threshold"]
-        
+        best_threshold = eval_results.get("cal_no_tta", eval_results["raw_no_tta"])["threshold"]
+
         with open(run_dir / "threshold.json", "w") as f:
             json.dump({"threshold": best_threshold}, f)
-        
+
         print(f"Calibration complete. Best threshold: {best_threshold:.3f}")
-    
+
     # === Model Soup (only for Stage 1-only runs with PEFT checkpoints) ===
     ran_stage2 = config.epochs_partial > 0 and config.unfreeze_last_n != 0
     if config.soup_strategy != "none" and not ran_stage2:
         print(f"\n=== Model Soup ({config.soup_strategy}) ===")
 
         # Find checkpoints that have our PEFT save format
-        ckpt_dirs = sorted(
-            run_dir.glob("checkpoint-*"),
-            key=lambda p: int(p.name.split("-")[1])
-        )
+        ckpt_dirs = sorted(run_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[1]))
         # Filter to only checkpoints with backbone_adapter/
-        ckpt_dirs = [
-            str(p) for p in ckpt_dirs
-            if (p / "backbone_adapter").exists()
-        ]
+        ckpt_dirs = [str(p) for p in ckpt_dirs if (p / "backbone_adapter").exists()]
 
         if len(ckpt_dirs) >= 2:
             try:
@@ -447,6 +426,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
                         logits, labels, _ = evaluator.collect_logits(ds["val_calib"])
                         probs = _softmax(logits)[:, 1]
                         from sklearn.metrics import matthews_corrcoef
+
                         best_mcc = 0.0
                         for t in np.arange(0.3, 0.7, 0.01):
                             preds = (probs > t).astype(int)
@@ -472,7 +452,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
             print(f"Not enough PEFT checkpoints for soup ({len(ckpt_dirs)} found)")
     elif ran_stage2:
         print("\nSkipping model soup (not compatible with merged Stage 2 model)")
-    
+
     # === Final Test Evaluation (uses Evaluator._eval_at for consistency) ===
     if "test" in ds and len(ds["test"]) > 0:
         print("\n=== Final Test Evaluation ===")
@@ -501,21 +481,21 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
 
 def evaluate_run(run_dir: str, split: str = "test"):
     """Evaluate an existing run.
-    
+
     Args:
         run_dir: Path to run directory
         split: Which split to evaluate ('test', 'val_model', 'val_calib')
     """
     run_dir = Path(run_dir)
-    
+
     # Load config
     with open(run_dir / "config_resolved.json") as f:
         config_dict = json.load(f)
     config = TrainConfig(**config_dict)
-    
+
     # Load model
     processor, model = build_model(config)
-    
+
     # Load best available checkpoint — Stage2 > Soup > Stage1
     stage2_path = run_dir / "stage2_partial" / "full_model.pt"
     if stage2_path.exists():
@@ -532,11 +512,11 @@ def evaluate_run(run_dir: str, split: str = "test"):
             _load_full_model(model, run_dir / "stage1_best")
     else:
         raise FileNotFoundError(f"No saved model found in {run_dir}")
-    
+
     # Load data
     ds = load_natix(config)
     ds = ds.map(tag_domain)
-    
+
     # Apply transforms
     size = config.image_size
     eval_tf = build_eval_transform(processor.image_mean, processor.image_std, size)
@@ -550,12 +530,13 @@ def evaluate_run(run_dir: str, split: str = "test"):
     cal_path = run_dir / "calibrator.pkl"
     if cal_path.exists():
         import pickle
+
         with open(cal_path, "rb") as f:
             calibrator = pickle.load(f)
-    
+
     # Evaluate
     evaluator = Evaluator(model, processor, config, calibrator=calibrator)
-    
+
     if split in ds:
         metrics = evaluator.evaluate_split(ds[split], split, str(run_dir))
         print(f"{split} metrics:")
@@ -581,7 +562,7 @@ Examples:
   python -m roadwork_classifier.train.run eval --run runs/dinov3_lora_baseline
         """,
     )
-    
+
     parser.add_argument(
         "action",
         choices=["train", "eval", "smoke"],
@@ -606,17 +587,17 @@ Examples:
         choices=["train", "val_model", "val_calib", "test"],
         help="Split to evaluate",
     )
-    
+
     args = parser.parse_args()
-    
+
     if args.action == "train":
         config = get_experiment(args.experiment)
         train(config)
-    
+
     elif args.action == "smoke":
         config = get_experiment(args.experiment)
         train(config, smoke_test_only=True)
-    
+
     elif args.action == "eval":
         if args.run is None:
             # Default to runs/{experiment}

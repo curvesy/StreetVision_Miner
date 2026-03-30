@@ -12,7 +12,7 @@ A professional-grade model module supporting:
 Example:
     >>> from roadwork_classifier.config import get_experiment
     >>> from roadwork_classifier.model import build_model
-    >>> 
+    >>>
     >>> config = get_experiment("dinov3_lora_baseline")
     >>> processor, model = build_model(config)
     >>> print(model)
@@ -20,12 +20,17 @@ Example:
 
 from .registry import build_model
 from .dinov3 import DINOv3Classifier, build_dinov3, freeze_backbone, unfreeze_backbone, unfreeze_last_n_blocks
+from .siglip2 import SigLIP2Classifier, build_siglip2
 from .adapters import apply_adapter, save_peft_model, load_peft_model
 from .losses import FocalLoss, build_loss, make_compute_loss_func
 from .ema import EMACallback
 from .soup import (
-    uniform_soup_peft, greedy_soup_peft, load_adapter_weights,
-    uniform_soup_full, greedy_soup_full, load_full_checkpoint,
+    uniform_soup_peft,
+    greedy_soup_peft,
+    load_adapter_weights,
+    uniform_soup_full,
+    greedy_soup_full,
+    load_full_checkpoint,
 )
 
 __all__ = [
@@ -37,6 +42,9 @@ __all__ = [
     "freeze_backbone",
     "unfreeze_backbone",
     "unfreeze_last_n_blocks",
+    # SigLIP2
+    "SigLIP2Classifier",
+    "build_siglip2",
     # Adapters
     "apply_adapter",
     "save_peft_model",
