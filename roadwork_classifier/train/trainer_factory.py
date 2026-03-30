@@ -242,6 +242,7 @@ def build_trainer(
         # SigLIP2 paper: weight decay hurts finetuning of pretrained weights
         backbone_wd = 0.0 if config.backbone_type == "siglip2" else config.weight_decay
         param_groups = _build_llrd_param_groups(model, learning_rate, config.llrd_decay, backbone_wd)
+        optimizer = torch.optim.AdamW(param_groups, lr=learning_rate, eps=config.adam_epsilon)
         optimizers = (optimizer, None)  # scheduler still built by Trainer
 
     # Inject loss into model so forward() computes it — Trainer-native pattern

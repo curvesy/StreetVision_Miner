@@ -93,7 +93,6 @@ def build_train_transform(
         )
     )
     transforms.append(A.HorizontalFlip(p=0.5))
-    transforms.append(A.VerticalFlip(p=0.3))  # validator: RandomVerticalFlip
     transforms.append(A.Rotate(limit=20, p=0.4))  # validator: RandomRotation (±16.88°)
 
     # ── RING 2: Dashcam domain robustness (always on) ────────────────

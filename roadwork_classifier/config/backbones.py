@@ -275,6 +275,7 @@ def list_backbone_presets() -> dict[str, str]:
         "dinov3_h16": "DINOv3 ViT-H+/16 (840M, max single-GPU accuracy)",
         "cradiov4_h": "C-RADIOv4-H (653M, baseline)",
         "cradiov4_l": "C-RADIOv4-L (smaller variant)",
+        "siglip2_so400m": "SigLIP2-SO400M (412M, 384px native, MAP head, no CLS token)",
     }
 
 
