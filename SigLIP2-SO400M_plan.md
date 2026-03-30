@@ -331,9 +331,12 @@ The Adelaide paper: *"All experiments run for 30 epochs with Adam optimizer and 
 
 Your ~3,400 training images are in the "small dataset" regime where constant LR outperforms cosine. Cosine with restarts is specifically wrong for your data size — restarts disrupt convergence.
 
+> **lp64's `lr_scheduler="cosine"` is an error** — lp64 uses cosine for all stages. lp65, lp66, and lp67 all override this to `"constant"` for Stage 1. The Adelaide paper directly validates constant LR for small datasets. Use `"constant"` (mapped to `"constant_with_warmup"` in `trainer_factory.py` — see Section 46).
+
 ```python
 lr_peft=1e-4,               # Adelaide 2026 exact value for r=4 SigLIP2
 lr_scheduler="constant",    # NOT cosine for Stage 1 on small data
+                             # trainer_factory.py maps this → "constant_with_warmup"
 warmup_ratio=0.08,          # 8% warmup — more stable for VLP models
 ```
 
@@ -715,84 +718,77 @@ The `SigLIP2Classifier` follows the exact same pattern as `DINOv3Classifier`:
 ## 17. New Config: experiments.py
 
 ```python
-# Primary SigLIP2 experiment — synthesized from all research
-EXPERIMENTS["siglip2_apex"] = TrainConfig(
-    run_name="siglip2_apex",
-
-    # -- BACKBONE --
+# ── Base preset (use replace() to derive variants) ───────────────────────────
+# NOTE: Also add SIGLIP2_SO400M to backbones.py — see Section 45
+_siglip2_base = TrainConfig(
     model_name="google/siglip2-so400m-patch14-384",
     backbone_type="siglip2",
     image_size=384,
     drop_path_rate=0.0,
 
-    # -- ADAPTER: DoRA r=4 (Adelaide 2026 + DoRA ICML 2024) --
-    adapter_method="dora",
-    lora_r=4,
-    lora_alpha=8,
-    lora_dropout=0.05,
-    target_modules=["q_proj", "k_proj"],
-    use_rslora=False,
-
-    # -- HEAD --
+    # HEAD
     num_labels=2,
-    pooling="cls",               # maps to pooler_output via SigLIP2Classifier
+    pooling="cls",               # SigLIP2Classifier maps "cls" → pooler_output
     head_dropout=0.35,
     label_smoothing=0.05,
     gradient_checkpointing=True,
 
-    # -- STAGE 1: DoRA (frozen backbone) --
+    # STAGE 1: DoRA (frozen backbone)
     epochs_smoke=1,
     epochs_peft=40,
-    lr_peft=1e-4,
+    lr_peft=1e-4,                # Adelaide 2026 exact value
     batch_size=16,
-    grad_accum=2,
+    grad_accum=2,                # effective batch = 32
     warmup_ratio=0.08,
-    weight_decay=0.05,
-    lr_scheduler="constant",
+    weight_decay=0.05,           # Stage 1: fine for DoRA adapters only
+    lr_scheduler="constant",     # Adelaide: constant for small datasets (~3400 imgs)
     grad_clip=1.0,
     adam_epsilon=1e-7,
 
-    # -- STAGE 2: Partial unfreeze (last 6/27 blocks) --
-    epochs_partial=20,
+    # STAGE 2: Partial unfreeze (last 6/27 blocks)
+    epochs_partial=20,           # lp66/lp67: 20 epochs, NOT 15 (lp64 was wrong)
     unfreeze_last_n=6,
-    lr_partial=5e-6,
+    lr_partial=5e-6,             # 20x lower than Stage 1
     use_llrd=True,
-    llrd_decay=0.85,
+    llrd_decay=0.85,             # lp66/lp67: 0.85, NOT 0.80 (lp64 too aggressive)
+    # NOTE: Stage 2 backbone layers should have weight_decay=0.0 per SigLIP2 paper
+    # See Section 45 for trainer_factory.py per-param-group weight decay fix
 
-    # -- LOSS: PolyLoss --
+    # LOSS
     loss_type="poly",
+    poly_epsilon=2.0,
 
-    # -- AUGMENTATION --
-    mixing_mode="none",
-    crop_scale_min=0.75,
+    # AUGMENTATION
+    mixing_mode="none",          # NO CutMix — MAP head spatial-sensitive
+    crop_scale_min=0.75,         # NOT 0.65 — MAP needs full spatial context
     use_coarse_dropout=True,
     use_blur=True,
     use_heavy_aug=False,
 
-    # -- EMA --
+    # EMA
     use_ema=True,
     ema_decay=0.9998,
 
-    # -- SOUP --
+    # SOUP
     soup_strategy="greedy",
     save_top_k=5,
 
-    # -- CALIBRATION --
+    # CALIBRATION
     use_calibration=True,
     calibration_method="temperature",
 
-    # -- TTA --
+    # TTA
     tta_eval="light",
     tta_infer="full",
     tta_hflip=True,
 
-    # -- INFRASTRUCTURE --
+    # INFRASTRUCTURE
     bf16=True,
     torch_compile=True,
     compile_mode="default",
     early_stopping=15,
 
-    # -- DATA --
+    # DATA
     local_data_dir="clean_dataset",
     val_model_split=0.05,
     val_calib_split=0.05,
@@ -801,17 +797,36 @@ EXPERIMENTS["siglip2_apex"] = TrainConfig(
     report_to="tensorboard",
 )
 
-# Variant 2: Add out_proj target + different seed (for multi-seed ensemble)
-EXPERIMENTS["siglip2_apex_v2"] = replace(
-    EXPERIMENTS["siglip2_apex"],
-    run_name="siglip2_apex_v2",
-    target_modules=["q_proj", "k_proj", "out_proj"],
-    seed=123,
+# ── Run 1: Adelaide 2026 targets (q+k control WHERE attention goes) ──────────
+# Only paper with direct SigLIP2 LoRA evidence. Run this first.
+EXPERIMENTS["siglip2_apex_qk"] = replace(
+    _siglip2_base,
+    run_name="siglip2_apex_qk",
+    adapter_method="dora",
+    lora_r=4,
+    lora_alpha=8,
+    lora_dropout=0.05,
+    target_modules=["q_proj", "k_proj"],   # Adelaide 2026 validated on SigLIP2
+    use_rslora=False,
 )
 
-# Variant 3: After apex confirms >95%, add ZOD negative samples
+# ── Run 2: Amazon Science 2026 targets (o_proj+fc2 = output mixing) ──────────
+# Run IN PARALLEL with siglip2_apex_qk from Day 1, NOT as a later fallback.
+# Winner (higher eval_auroc) = primary; Loser = ensemble complement.
+EXPERIMENTS["siglip2_apex_oproj"] = replace(
+    _siglip2_base,
+    run_name="siglip2_apex_oproj",
+    adapter_method="dora",
+    lora_r=4,
+    lora_alpha=8,
+    lora_dropout=0.05,
+    target_modules=["out_proj", "fc2"],    # Amazon Science 2026 ablation winner
+    use_rslora=False,
+)
+
+# ── Variant: ZOD negative samples (after apex confirms >95%) ─────────────────
 EXPERIMENTS["siglip2_apex_zod"] = replace(
-    EXPERIMENTS["siglip2_apex"],
+    EXPERIMENTS["siglip2_apex_qk"],
     run_name="siglip2_apex_zod",
     use_zod=True,
     epochs_peft=50,
@@ -918,27 +933,61 @@ If this errors, upgrade: `pip install transformers>=4.49.0`
 
 ## 22. Launch Sequence
 
-### Phase 1 — Fix and Verify (15 minutes, no GPU)
+### Phase 1 — Fix and Verify (45 minutes, no GPU)
 
 ```bash
-# 1. Fix base.py — add "siglip2" to BACKBONE_TYPES, add poly_epsilon field
-# 2. Fix losses.py — make poly epsilon config-driven
-# 3. Fix trainer_factory.py — metric_for_best_model="eval_auroc"
-# 4. Create model/siglip2.py — SigLIP2Classifier + GatedActivation
-# 5. Add siglip2_apex experiment to experiments.py
-# 6. Update transforms.py — backbone-aware normalization
-# 7. Run module name verification command above
+# Priority order — #1 and #2 BLOCK everything, must be done first
+
+# #1 BLOCKING — registry.py: add siglip2 entry (KeyError without this)
+# MODEL_REGISTRY["siglip2"] = build_siglip2   ← see Section 45
+
+# #2 BLOCKING — Create model/siglip2.py with SigLIP2Classifier + GatedActivation
+#    Use the version in Section 16 — has SequenceClassifierOutput + training_loss_fn ✓
+
+# #3 — Fix losses.py ASL eps=0.1 bug + make poly epsilon config-driven
+# #4 — Fix trainer_factory.py: metric_for_best_model="eval_auroc"
+#        + "constant" → "constant_with_warmup" mapping (Section 46)
+#        + Stage 2 LLRD weight decay split for SigLIP2 (Section 45)
+# #5 — Fix base.py: add "siglip2" to BACKBONE_TYPES, poly_epsilon, "constant" scheduler
+# #6 — Add backbones.py SIGLIP2_SO400M preset (Section 45)
+# #7 — Add experiments.py configs: siglip2_apex_qk + siglip2_apex_oproj (run BOTH)
+# #8 — Update transforms.py: backbone-aware NORM_PARAMS + ImageCompression
+# #9 — Fix dinov3.py: zero-init attn_pool
 ```
 
-### Phase 2 — Train (GPU time)
+### Phase 2 — Module Name Verification (2 minutes, no GPU)
 
 ```bash
-# Run DINOv3 fixed baseline in parallel (verify bug fixes work)
+python -c "
+from transformers import SiglipVisionModel
+import torch
+m = SiglipVisionModel.from_pretrained('google/siglip2-so400m-patch14-384')
+x = torch.randn(1, 3, 384, 384)
+out = m(pixel_values=x)
+print('pooler_output:', out.pooler_output.shape)       # must be [1, 1152]
+print('q_proj:', [n for n,_ in m.named_modules() if 'q_proj' in n][:1])
+print('out_proj:', [n for n,_ in m.named_modules() if 'out_proj' in n][:1])
+print('fc2:', [n for n,_ in m.named_modules() if 'fc2' in n][:1])
+"
+```
+
+### Phase 3 — GPU: Run BOTH Experiments in Parallel
+
+**Run both q+k and o_proj+fc2 from Day 1 — not sequentially.** Each takes ~7 hours. Compare at epoch 20.
+
+```bash
+# DINOv3 sanity baseline (verify bug fixes work, ~3 hours)
 python -m roadwork_classifier.train.run train --experiment dinov3h_simple_ft
 
-# SigLIP2 primary run
-python -m roadwork_classifier.train.run train --experiment siglip2_apex
+# SigLIP2 Run 1: q+k targets (Adelaide 2026 — direct SigLIP2 evidence)
+python -m roadwork_classifier.train.run train --experiment siglip2_apex_qk
+
+# SigLIP2 Run 2: out_proj+fc2 targets (Amazon Science 2026)
+# Run in parallel if second GPU available, or sequentially
+python -m roadwork_classifier.train.run train --experiment siglip2_apex_oproj
 ```
+
+**Winner (higher eval_auroc) = primary model. Loser = ensemble complement** (different error patterns = better ensemble diversity).
 
 ### Watch for these signals by epoch 10:
 
@@ -946,25 +995,26 @@ python -m roadwork_classifier.train.run train --experiment siglip2_apex
 - `eval_best_threshold` stable in 0.50-0.65 range (no more 0.36->0.91 jumps)
 - `eval_loss < 0.50` and still dropping (PolyLoss + sigmoid geometry)
 
-### Phase 3 — Post-Training
+### Phase 4 — Post-Training
 
 ```bash
-# After siglip2_apex training completes:
-python -m roadwork_classifier.train.run soup --experiment siglip2_apex
-python -m roadwork_classifier.train.run calibrate --experiment siglip2_apex
+# After primary model training completes:
+python -m roadwork_classifier.train.run soup --experiment siglip2_apex_qk
+python -m roadwork_classifier.train.run calibrate --experiment siglip2_apex_qk
 
-# If eval_auroc > 0.97 -> Stage 2 was worth it
-# If eval_auroc < 0.95 -> check normalization, pooler_output, module names
+# If eval_auroc > 0.97 → launch Stage 2 full run
+# If eval_auroc < 0.95 → check Section 34 diagnostic
 ```
 
-### Phase 4 — If <99% (Multi-Seed Ensemble)
+### Phase 5 — Multi-Seed Ensemble (if single model <99%)
 
 ```bash
-# Run 2 more seeds with slightly different targets
-python -m roadwork_classifier.train.run train --experiment siglip2_apex_v2
-python -m roadwork_classifier.train.run train --experiment siglip2_apex --seed 7
+# Add 3rd seed for ensemble diversity
+python -m roadwork_classifier.train.run train --experiment siglip2_apex_qk --seed 7
 
-# Ensemble: soft-vote 3 models x 5-fold TTA = 15 predictions per image
+# Ensemble: soft-vote 3 models (qk_seed42 + oproj_seed42 + qk_seed7)
+# × 5-fold TTA = 15 predictions per image
+# Use ProbabilisticEnsemble with learnable weights (Section 32)
 ```
 
 ---
@@ -1694,17 +1744,155 @@ python distill.py --teacher siglip2_giant --student siglip2_so400m
 
 ---
 
-## Summary: ALL Required Code Changes (Updated)
+---
 
-### Must-Have (Phase 1)
+## 45. registry.py and backbones.py — BLOCKING Missing Entries (from lp67)
 
-1. **`base.py`** — Add `"siglip2"` to `BACKBONE_TYPES`, add `poly_epsilon` field, add `"constant"` to scheduler validation, add siglip2 image_size validation
-2. **`model/siglip2.py`** — New file: `GatedActivation` + `SigLIP2Classifier` (matches `dinov3.py` pattern with `SequenceClassifierOutput` + `training_loss_fn`)
-3. **`experiments.py`** — Add `siglip2_apex`, `siglip2_apex_v2`, `siglip2_apex_oproj`, `siglip2_apex_zod` experiments
-4. **`transforms.py`** — Backbone-aware `NORM_PARAMS` dispatch + `A.ImageCompression` in augmentation stack
-5. **`losses.py`** — Make PolyLoss epsilon config-driven + fix ASL hardcoded eps=0.1
-6. **`trainer_factory.py`** — `metric_for_best_model="eval_auroc"` (not eval_mcc)
-7. **`dinov3.py`** — Zero-init `attn_pool` weight and bias
+These two files are not in the plan yet. Without them, `train --experiment siglip2_apex_qk` crashes immediately.
+
+### Fix 1 — `registry.py`: Add SigLIP2 entry (KeyError without this)
+
+Your project routes `backbone_type → model builder` through a registry. Currently:
+
+```python
+MODEL_REGISTRY = {
+    "dinov3":   build_dinov3,
+    "cradiov4": build_cradiov4,
+    # "siglip2" is MISSING — KeyError on first run
+}
+```
+
+**Fix:**
+```python
+# In registry.py — add import and entry:
+from .siglip2 import build_siglip2
+
+MODEL_REGISTRY = {
+    "dinov3":   build_dinov3,
+    "cradiov4": build_cradiov4,
+    "siglip2":  build_siglip2,   # ← ADD THIS LINE
+}
+```
+
+This is Priority #1 — nothing runs without it.
+
+### Fix 2 — `backbones.py`: Add `SIGLIP2_SO400M` preset
+
+The `replace()` pattern in `experiments.py` requires a base preset defined in `backbones.py`:
+
+```python
+# In backbones.py — add SigLIP2 preset:
+from typing import Final
+from dataclasses import replace
+
+SIGLIP2_SO400M: Final[TrainConfig] = TrainConfig(
+    model_name="google/siglip2-so400m-patch14-384",
+    backbone_type="siglip2",
+    image_size=384,
+    drop_path_rate=0.0,
+    pooling="cls",               # maps to pooler_output in SigLIP2Classifier
+    run_name="_siglip2_base_preset_",
+    # Leave all training hyperparams at defaults — experiments.py overrides them
+)
+```
+
+---
+
+## 46. trainer_factory.py: Two Critical Fixes (from lp67)
+
+### Fix A — `"constant"` → `"constant_with_warmup"` Mapping
+
+HuggingFace Trainer uses specific names for its schedulers. When `warmup_ratio > 0`, `"constant"` must become `"constant_with_warmup"` — otherwise warmup is silently ignored.
+
+```python
+# In trainer_factory.py, when building TrainingArguments:
+if config.lr_scheduler == "constant" and getattr(config, 'warmup_ratio', 0) > 0:
+    lr_scheduler_type = "constant_with_warmup"   # HuggingFace name with warmup
+else:
+    lr_scheduler_type = config.lr_scheduler       # "cosine", "linear", etc.
+```
+
+**Why this matters:** Without this fix, `warmup_ratio=0.08` does nothing during Stage 1. You'll get spikes in training loss for the first few steps instead of the gradual ramp-up that stabilizes PolyLoss early training.
+
+### Fix B — Stage 2 LLRD: Per-Param-Group Weight Decay for SigLIP2
+
+The SigLIP2 paper warns against weight decay on unfrozen backbone layers. Stage 2 builds LLRD param groups — add backbone-type-aware weight decay:
+
+```python
+# In trainer_factory.py, Stage 2 LLRD param group builder:
+# Determine backbone weight decay based on backbone type
+if config.backbone_type == "siglip2":
+    backbone_wd = 0.0      # SigLIP2 paper: WD hurts finetuning of pretrained weights
+else:
+    backbone_wd = config.weight_decay
+
+# When building per-block param groups for LLRD:
+for block_idx, (block_params, block_lr) in enumerate(llrd_param_groups):
+    param_groups.append({
+        "params": block_params,
+        "lr": block_lr,
+        "weight_decay": backbone_wd,  # 0.0 for SigLIP2, config.weight_decay otherwise
+    })
+
+# DoRA adapters keep their weight decay (regularizes the LoRA matrices)
+param_groups.append({
+    "params": adapter_params,
+    "lr": config.lr_partial,
+    "weight_decay": config.weight_decay,   # 0.05 — fine for adapters
+})
+
+# Head: no weight decay (has dropout already)
+param_groups.append({
+    "params": head_params,
+    "lr": config.lr_partial,
+    "weight_decay": 0.0,
+})
+```
+
+---
+
+## 47. All LP Conflicts: Final Resolved State (lp64 vs lp65 vs lp66 vs lp67)
+
+This is the definitive conflict resolution table — every disagreement across all 4 LP files, with the final verdict and reason:
+
+| Decision | lp64 | lp65 | lp66 | lp67 | **Final Verdict** | **Why** |
+|---|---|---|---|---|---|---|
+| LoRA targets | `out_proj+fc2` | all-linear r=16 | `q+k` | `q+k` | **Run BOTH** `qk` + `oproj` | Adelaide = direct SigLIP2 evidence; Amazon = general LoRA ablation. Both valid. Ensemble them. |
+| LoRA rank | r=4 | r=16 | r=4 | r=4 | **r=4** | r=16 all-linear = 6.3M params vs 4.5K images = overfitting |
+| Head activation | GatedActivation | GatedActivation | GatedActivation | GatedActivation | **GatedActivation** | Unanimous + Adelaide Table 6 |
+| Loss | PolyLoss ε=2.0 | PolyLoss ε=2.0 | PolyLoss ε=2.0 | PolyLoss ε=2.0 | **PolyLoss ε=2.0** | Unanimous |
+| LR scheduler Stage 1 | cosine | cosine | constant | constant | **constant_with_warmup** | Adelaide proved constant for small data; lp64/65 are wrong here |
+| LLRD decay | 0.80 | 0.85 | 0.85 | 0.85 | **0.85** | 0.80 with 27 blocks = bottom layers at lr×0.001 = effectively frozen |
+| Stage 2 epochs | 15 | 20 | 20 | 20 | **20** | More epochs at lower LR is safer for distribution-shifted dashcam |
+| pooling | pooler_output | pooler_output | pooler_output | pooler_output | **pooler_output** | Unanimous + SigLIP2 has NO CLS token |
+| normalization | (0.5,0.5,0.5) | (0.5,0.5,0.5) | (0.5,0.5,0.5) | (0.5,0.5,0.5) | **(0.5,0.5,0.5)** | Unanimous |
+| Stage 2 WD backbone | not addressed | not addressed | flagged | implement it | **0.0 for SigLIP2** | SigLIP2 paper direct finding |
+| VerticalFlip | Never | Never | Never | Never | **Never** | Unanimous |
+| CutMix | Never | Never | Never | Never | **Never** | Unanimous |
+| registry.py entry | not addressed | not addressed | not addressed | ← identified | **ADD** `"siglip2": build_siglip2` | Blocking |
+| backbones.py preset | not addressed | not addressed | not addressed | ← identified | **ADD** `SIGLIP2_SO400M` | Needed for `replace()` |
+
+---
+
+## Summary: ALL Required Code Changes (Final Complete List)
+
+### Blocking — Do These First or Nothing Runs
+
+1. **`registry.py`** — Add `"siglip2": build_siglip2` entry (KeyError without this)
+2. **`model/siglip2.py`** — Create new file with `GatedActivation` + `SigLIP2Classifier` using Section 16 code (has `SequenceClassifierOutput` + `training_loss_fn` — matches `dinov3.py` pattern exactly)
+
+### Critical — Do Before First GPU Run
+
+3. **`backbones.py`** — Add `SIGLIP2_SO400M` preset (Section 45)
+4. **`base.py`** — Add `"siglip2"` to `BACKBONE_TYPES`, add `poly_epsilon: float = 2.0`, add `"constant"` to scheduler validation, add siglip2 image_size validation
+5. **`losses.py`** — Make PolyLoss epsilon config-driven + fix ASL hardcoded `eps=0.1`
+6. **`trainer_factory.py`** — Three fixes:
+   - `metric_for_best_model="eval_auroc"`
+   - `"constant"` → `"constant_with_warmup"` when `warmup_ratio > 0` (Section 46 Fix A)
+   - Stage 2 LLRD: `backbone_wd=0.0` for siglip2, `config.weight_decay` for others (Section 46 Fix B)
+7. **`transforms.py`** — Backbone-aware `NORM_PARAMS` dispatch + `A.ImageCompression` in aug stack
+8. **`experiments.py`** — Add `siglip2_apex_qk` + `siglip2_apex_oproj` (run BOTH in parallel) + `siglip2_apex_zod`
+9. **`dinov3.py`** — Zero-init `attn_pool.weight` and `attn_pool.bias`
 
 ### Environment
 
@@ -1712,4 +1900,16 @@ python distill.py --teacher siglip2_giant --student siglip2_so400m
 pip install transformers>=4.49.0 peft>=0.10.0
 ```
 
-Everything else (trainer_factory, metrics, ema, soup, calibration) already works because `SigLIP2Classifier` follows the same `SequenceClassifierOutput` + `training_loss_fn` pattern as `DINOv3Classifier`.
+### Priority Execution Order (from lp67)
+
+| Priority | Action | Time | Blocks What? |
+|---|---|---|---|
+| #1 NOW | `registry.py` — add `"siglip2": build_siglip2` | 2 min | **Everything** |
+| #2 NOW | Create `model/siglip2.py` (Section 16 version) | 20 min | All SigLIP2 training |
+| #3 NOW | `losses.py` — fix ASL eps=0.1 bug | 2 min | All current DINOv3 runs too |
+| #4 NOW | `trainer_factory.py` — fix `metric_for_best_model="eval_auroc"` | 1 min | Checkpoint instability |
+| #5 Next | `backbones.py` — add `SIGLIP2_SO400M` preset | 5 min | Experiment variants |
+| #6 Next | `transforms.py` — backbone-aware normalization | 10 min | Silent accuracy penalty |
+| #7 Next | `trainer_factory.py` — Stage 2 WD fix + constant_with_warmup | 10 min | Stage 2 unfreezing |
+| #8 GPU | Run `dinov3h_simple_ft` 20 epochs (sanity baseline) | ~3 hrs | Validates all bug fixes |
+| #9 GPU | Run `siglip2_apex_qk` + `siglip2_apex_oproj` in parallel | ~7 hrs each | Primary SigLIP2 results |
