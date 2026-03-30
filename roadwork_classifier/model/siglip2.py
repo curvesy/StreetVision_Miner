@@ -107,7 +107,7 @@ class SigLIP2Classifier(nn.Module):
         labels: torch.Tensor | None = None,
         **kwargs,
     ) -> SequenceClassifierOutput:
-        need_hidden = self.pool_mode == "cls_mean"
+        need_hidden = self.pool_mode in ("cls_mean", "map_patch_cat")
         outputs = self.backbone(
             pixel_values=pixel_values,
             output_hidden_states=need_hidden,

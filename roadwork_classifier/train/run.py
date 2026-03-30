@@ -355,7 +355,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         cal_method = getattr(config, "calibration_method", "domain_aware")
         print(f"\n=== Fitting Calibrator ({cal_method}) ===")
 
-        if cal_method == "enhanced":
+        if cal_method in ("enhanced", "temperature"):
             from .calibration import EnhancedCalibrator
 
             calibrator = EnhancedCalibrator(
@@ -364,6 +364,14 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
                 use_platt=True,
                 use_atscp=True,
                 confidence_level=0.95,
+            )
+        elif cal_method == "domain_aware":
+            calibrator = DomainAwareCalibrator(
+                confidence_level=0.95,
+                use_venn_abers=True,
+                use_beta=True,
+                use_platt=True,
+                use_atscp=True,
             )
         else:
             calibrator = DomainAwareCalibrator(
@@ -381,7 +389,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         cal_probs = _softmax(cal_logits)[:, 1]
 
         # Fit calibrator (EnhancedCalibrator doesn't take domains)
-        if cal_method == "enhanced":
+        if cal_method in ("enhanced", "temperature"):
             calibrator.fit(cal_probs, cal_labels, cal_logits)
         else:
             calibrator.fit(cal_probs, cal_labels, cal_domains, cal_logits)
