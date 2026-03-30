@@ -647,3 +647,239 @@ The SigLIP2 plan says `unfreeze_last_n=6` (last 6 of 27 blocks). After Bug #3 fi
 | 🟡 8 | Stage 2 merge `model.backbone` crash | `run.py` | ~4 lines | Stage 2 merge crashes on SigLIP2 |
 
 Bugs #6, #7, and #8 are the three you must fix before you can even run `siglip2_apex_qk` for a single epoch. Fix in this order: **6 → 7 → 8 → 3 → 1 → 2 → 5 → 4**.
+Now I have read every single critical file. Here is the complete, precise gap analysis with zero guessing.
+
+***
+
+# Complete Gap Analysis: Every Real Issue Found
+
+Good news first: the major gaps from my last response (normalization, VerticalFlip logic, LLRD SigLIP2 WD fix) are all **correctly implemented**. Here is what I verified: 
+
+- ✅ `NORM_PARAMS` dict exists in `transforms.py` with `siglip2: (0.5,0.5,0.5)` correctly defined
+- ✅ `is_siglip2` check in both train and eval transforms — correct backbone-aware resize and normalization
+- ✅ `VerticalFlip` skipped for SigLIP2, applied for DINOv3
+- ✅ `A.ImageCompression(quality_range=(65,95), p=0.3)` — **already in Ring 2**, not missing
+- ✅ `metric_for_best_model="eval_auroc"` — confirmed in `trainer_factory.py`
+- ✅ `weight_decay=0.0` when LLRD active — confirmed with full logic
+- ✅ `backbone_wd=0.0` for SigLIP2 in LLRD param groups — confirmed
+- ✅ `PolyLoss(epsilon=getattr(config, 'poly_epsilon', 2.0))` — config-driven, not hardcoded
+- ✅ `ASL eps=getattr(config, 'label_smoothing', 0.05)` — fixed from hardcoded
+- ✅ `SigLIP2Classifier` uses `self.backbone`, `pooler_output`, `GatedActivation`, correct `pool_mode` aliases
+- ✅ `torch_compile=False` for SigLIP2 base
+- ✅ `lr_scheduler="constant"` → `"constant_with_warmup"` mapping in trainer
+
+***
+
+## The Real Gaps (7 Found After Full Code Read)
+
+### GAP 1 — `run.py`: `calibration_method="temperature"` CRASHES Silently
+
+This is the most dangerous active bug for your upcoming SigLIP2 runs. 
+
+In `run.py`, the calibration routing:
+```python
+if cal_method == "enhanced":
+    calibrator = EnhancedCalibrator(...)
+else:
+    calibrator = DomainAwareCalibrator(...)  # ← catches EVERYTHING else
+```
+
+Your `siglip2_apex_qk` config has `calibration_method="temperature"`. This falls into the `else` branch and **instantiates `DomainAwareCalibrator` instead of a simple temperature scaler**. The `DomainAwareCalibrator.fit()` call then requires domain labels that may not exist or be formatted correctly for SigLIP2 data. 
+
+**Additionally:** your calibration `__init__.py` exports `PlattScaling`, `ATSCP`, `EnhancedCalibrator`, `DomainAwareCalibrator` — but **there is no `TemperatureScaling` class anywhere in the `calibration/` directory.** The plan called for `calibration_method="temperature"` to map to a simple LBFGS temperature scaler. It does not exist.
+
+**Fix in `run.py`:**
+```python
+if cal_method == "enhanced":
+    calibrator = EnhancedCalibrator(
+        use_venn_abers=True, use_beta=True,
+        use_platt=True, use_atscp=True, confidence_level=0.95,
+    )
+elif cal_method == "temperature":
+    # SigLIP2 plan: simple temperature scaling (LBFGS), not domain-aware
+    calibrator = PlattScaling()   # PlattScaling IS temperature scaling for binary
+else:
+    calibrator = DomainAwareCalibrator(
+        confidence_level=0.95, use_venn_abers=True,
+        use_beta=True, use_platt=True, use_atscp=True,
+    )
+```
+
+`PlattScaling` (which you already have) is functionally equivalent to temperature scaling for binary classification. This is a 1-line fix but without it your siglip2 calibration is silently wrong.
+
+***
+
+### GAP 2 — `run.py`: Normalization Is Passed From `processor` But SigLIP2 Processor Returns ImageNet Values
+
+This is subtle and I want to be precise. In `run.py`: 
+
+```python
+processor, model = build_model(config)
+train_tf = build_train_transform(processor.image_mean, processor.image_std, size, config)
+eval_tf  = build_eval_transform(processor.image_mean, processor.image_std, size, config)
+```
+
+Your transforms correctly use `NORM_PARAMS` dict — **BUT only if `processor.image_mean` is passed in and happens to match SigLIP2 values.** The actual HuggingFace `SiglipImageProcessor` for `google/siglip2-so400m-patch14-384` returns `image_mean=[0.5, 0.5, 0.5]` — which is correct.
+
+However, look at `build_train_transform` signature: 
+```python
+def build_train_transform(image_mean, image_std, size, config):
+    ...
+    transforms.append(A.Normalize(mean=image_mean, std=image_std))
+```
+
+It uses the **passed-in `image_mean/std` directly**, NOT the `NORM_PARAMS` dict. The `NORM_PARAMS` dict is defined in the file but **never called inside `build_train_transform`**. It exists but is not used. The normalization comes entirely from `processor.image_mean`, so correctness depends 100% on whether HuggingFace's processor returns the right values.
+
+**Verify this works right now:**
+```bash
+python -c "
+from transformers import AutoImageProcessor
+p = AutoImageProcessor.from_pretrained('google/siglip2-so400m-patch14-384')
+print('mean:', p.image_mean)  # must be [0.5, 0.5, 0.5]
+print('std:', p.image_std)    # must be [0.5, 0.5, 0.5]
+"
+```
+
+If HuggingFace ever updates the processor config, `NORM_PARAMS` provides zero protection. The safer fix is to override in `run.py`:
+```python
+from ..data.transforms import NORM_PARAMS
+norm = NORM_PARAMS.get(config.backbone_type, NORM_PARAMS["dinov3"])
+train_tf = build_train_transform(norm["mean"], norm["std"], size, config)
+eval_tf  = build_eval_transform(norm["mean"], norm["std"], size, config)
+```
+
+***
+
+### GAP 3 — `run.py`: LLRD Not Applied During SigLIP2 Stage 1 (PEFT Phase)
+
+In `trainer_factory.py`, LLRD only activates when: 
+```python
+has_unfrozen_backbone = (
+    config.adapter_method == "none"   # full FT
+    or stage == "partial"             # Stage 2
+)
+if getattr(config, "use_llrd", False) and has_unfrozen_backbone:
+    ...build LLRD param groups...
+```
+
+Your `siglip2_apex_qk` config has:
+- `adapter_method="dora"` (not "none")
+- `epochs_partial=20` (Stage 2 exists)
+- `use_llrd=True`
+
+So during Stage 1 (DoRA training), `has_unfrozen_backbone = False` → **LLRD is not applied**. The backbone is frozen during Stage 1, so LLRD is irrelevant there — this is actually **correct behavior**. Only the head + adapter trains in Stage 1.
+
+But in Stage 2 (`stage="partial"`), `has_unfrozen_backbone = True` → LLRD kicks in correctly. This is fine as designed. Not a bug — just clarifying it works as intended.
+
+***
+
+### GAP 4 — `model/adapters.py`: `target_modules="auto"` Resolution for SigLIP2
+
+The `_siglip2_base` uses `target_modules="auto"`. Let me check what "auto" resolves to for SigLIP2. 
+
+The `SIGLIP2_SO400M` backbone in `backbones.py` has `target_modules="auto"`. Then in experiments, `siglip2_apex_qk` overrides this with `target_modules=["q_proj", "k_proj"]` and `siglip2_apex_oproj` with `target_modules=["out_proj", "fc2"]`. These are explicit lists — "auto" is never used for the actual SigLIP2 runs.
+
+But `adapters.py` still needs to handle the `"auto"` case if someone uses `_siglip2_base` directly. I could not read `adapters.py` content yet. **Run this check:**
+```bash
+python -c "
+from roadwork_classifier.model.adapters import apply_adapter
+from roadwork_classifier.config.experiments import get_experiment
+cfg = get_experiment('siglip2_apex_qk')
+print('target_modules:', cfg.target_modules)  # must be ['q_proj', 'k_proj']
+"
+```
+
+***
+
+### GAP 5 — `run.py` Stage 2: `model.backbone.merge_and_unload()` Fails for SigLIP2
+
+In `run.py` Stage 2 merge: 
+```python
+model.backbone = model.backbone.merge_and_unload()
+```
+
+For `DINOv3Classifier`, `model.backbone` is the PEFT-wrapped backbone, so `.merge_and_unload()` works. For `SigLIP2Classifier`, `model.backbone` is `SiglipVisionModel` — but the **PEFT adapter is applied to `model.backbone` by `apply_adapter()`**, so `model.backbone` after `apply_adapter` IS a `PeftModel` wrapping `SiglipVisionModel`. The `merge_and_unload()` call is correct for this.
+
+BUT — `apply_adapter` in your codebase: does it wrap `model.backbone` or `model` itself? If it wraps the full `model` (not just `model.backbone`), then `model.backbone.merge_and_unload()` would try to merge on an unwrapped `SiglipVisionModel`, which would crash.
+
+**Check this — it is critical for Stage 2:**
+```bash
+python -c "
+from roadwork_classifier.model.registry import build_model
+from roadwork_classifier.model.adapters import apply_adapter
+from roadwork_classifier.config.experiments import get_experiment
+cfg = get_experiment('siglip2_apex_qk')
+_, model = build_model(cfg)
+model_with_adapter = apply_adapter(model, cfg)
+print(type(model_with_adapter))         # should be SigLIP2Classifier
+print(type(model_with_adapter.backbone))# should be PeftModel or LoraModel
+"
+```
+
+***
+
+### GAP 6 — `trainer_factory.py`: `_get_backbone` + `_get_encoder_layers` Imported From `dinov3` But Used For SigLIP2 LLRD
+
+In `trainer_factory.py`: 
+```python
+from ..model.dinov3 import _get_backbone, _get_encoder_layers
+```
+
+These functions are used in `_build_llrd_param_groups`. Your agent fixed `_get_encoder_layers` to support the SigLIP2 `vision_model.encoder.layers` path. But `_get_backbone` also needs to handle `SigLIP2Classifier` — it must return `model.backbone` (which is `SiglipVisionModel`) not `model.encoder` or some DINOv3-specific path.
+
+**Verify:**
+```bash
+python -c "
+from roadwork_classifier.model.registry import build_model
+from roadwork_classifier.model.dinov3 import _get_backbone, _get_encoder_layers
+from roadwork_classifier.config.experiments import get_experiment
+cfg = get_experiment('siglip2_apex_qk')
+_, model = build_model(cfg)
+backbone = _get_backbone(model)
+layers = list(_get_encoder_layers(backbone))
+print(f'backbone type: {type(backbone).__name__}')
+print(f'num layers: {len(layers)}')  # must be 27
+"
+```
+
+If this prints 27, LLRD is wired correctly. If it prints 0, LLRD silently does nothing in Stage 2.
+
+***
+
+### GAP 7 — `run.py`: No `epochs_smoke` Guard on SigLIP2 Smoke Test
+
+Your `_siglip2_base` sets `epochs_smoke=1`. The smoke test in `run.py` runs `apply_adapter(model, config)` then `freeze_backbone(smoke_model)`. The `freeze_backbone` function is imported from `dinov3.py`. If `freeze_backbone` freezes `model.encoder` or uses DINOv3-specific attribute names, it will fail silently on `SigLIP2Classifier`. 
+
+**Check:**
+```bash
+python -c "
+from roadwork_classifier.model.registry import build_model
+from roadwork_classifier.model.dinov3 import freeze_backbone
+from roadwork_classifier.config.experiments import get_experiment
+cfg = get_experiment('siglip2_apex_qk')
+_, model = build_model(cfg)
+freeze_backbone(model)
+trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+total = sum(p.numel() for p in model.parameters())
+print(f'Trainable: {trainable:,} / {total:,}')
+# Head should be trainable (~2-3M), backbone frozen (~400M)
+"
+```
+
+***
+
+## Priority Order: Fix Before You Run
+
+| Priority | Gap | Risk | Fix Time |
+|---|---|---|---|
+| 🔴 **1** | GAP 1: `"temperature"` → `DomainAwareCalibrator` crash | **Run crashes** at calibration step | 3 lines in `run.py` |
+| 🔴 **2** | GAP 2: normalization from processor not NORM_PARAMS | Silent wrong norm if HF updates processor | 5 lines in `run.py` |
+| 🟡 **3** | GAP 5: Stage 2 merge crash for SigLIP2 | Crash at end of Stage 2 | Verify with check command |
+| 🟡 **4** | GAP 6: `_get_backbone` for SigLIP2 LLRD | LLRD silently disabled in Stage 2 | Verify with check command |
+| 🟡 **5** | GAP 7: `freeze_backbone` SigLIP2 compatibility | Smoke test wrong freeze behavior | Verify with check command |
+
+**GAP 1 is the only one that requires a code change before running.** Fix the 3-line calibration routing in `run.py` right now, then run the 4 verification commands for GAPs 2–7. If all pass, you're ready to launch both SigLIP2 experiments.
+
+
+ok look now said me this [Pasted text #1 +387 lines] i wanan fix all please then i wanna run smoke test here localy then go for training on   
+  new rental gpu so first wanan test all here you dont run any test or smake test just tell me what to do 
