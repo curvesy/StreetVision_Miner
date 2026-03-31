@@ -53,6 +53,7 @@ EXPERIMENTS["dinov3h_simple_ft"] = replace(
     local_data_dir="clean_dataset",
     # Full FT from epoch 1 — like old ViT but with DINOv3-H
     adapter_method="none",
+    epochs_smoke=0,  # skip smoke — full 840M FT for 1 epoch risks OOM
     # Head
     pooling="cls_mean",
     head_dropout=0.1,

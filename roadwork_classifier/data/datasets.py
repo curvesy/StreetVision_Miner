@@ -31,23 +31,23 @@ if TYPE_CHECKING:
 
 def load_natix_dataset(config: TrainConfig) -> DatasetDict:
     """Load and prepare the Natix roadwork dataset.
-    
+
     This is the main entry point for dataset loading. It:
     1. Loads the Natix dataset from HuggingFace Hub
     2. Creates stratified train/val_model/val_calib/test splits
     3. Attaches source metadata
     4. Optionally merges ZOD into training set only
-    
+
     Args:
         config: Training configuration with dataset parameters
-        
+
     Returns:
         DatasetDict with splits: train, val_model, val_calib, test
-        
+
     Example:
         >>> from roadwork_classifier.config import get_experiment
         >>> from roadwork_classifier.data import load_natix_dataset
-        >>> 
+        >>>
         >>> config = get_experiment("dinov3_lora_baseline")
         >>> ds = load_natix_dataset(config)
         >>> print(f"Train: {len(ds['train'])}, Test: {len(ds['test'])}")
@@ -65,6 +65,11 @@ def load_natix_dataset(config: TrainConfig) -> DatasetDict:
         merged = concatenate_datasets([ds["train"], ds["test"]])
         ds = DatasetDict({"train": merged})
 
+    # Attach source metadata BEFORE splitting so domain_type is available
+    # for domain×label stratified splits (prevents val/test skew by domain)
+    source = "zod" if getattr(config, "use_zod", False) else "natix"
+    ds = attach_metadata(ds, source=source)
+
     # Create stratified splits using sklearn + .select() (no .map() = no pyarrow overflow)
     if "val_model" in ds and "val_calib" in ds and "test" in ds:
         pass
@@ -74,16 +79,14 @@ def load_natix_dataset(config: TrainConfig) -> DatasetDict:
         ds = _split_validation(ds, config)
     elif "test" in ds and "val_model" not in ds:
         ds = _split_train_with_test(ds, config)
-    
+
     # Optionally merge ZOD into training only
     if config.use_zod:
         ds = _merge_zod(ds, config)
-    
-    # Attach source metadata so tag_domain() correctly identifies natix as "real"
-    ds = attach_metadata(ds, source="natix")
 
     # Save split manifest for reproducibility
     from .splits import save_split_manifest
+
     output_dir = Path(config.output_root) / config.run_name
     save_split_manifest(ds, str(output_dir))
 
@@ -92,22 +95,23 @@ def load_natix_dataset(config: TrainConfig) -> DatasetDict:
 
 def normalize_labels(ds: DatasetDict) -> DatasetDict:
     """Normalize label column to integers 0/1.
-    
+
     Handles various label formats:
     - String labels ("roadwork"/"negative")
     - Float labels (0.0/1.0)
     - Bool labels (True/False)
     - Already int (pass through)
-    
+
     Args:
         ds: DatasetDict with 'label' column
-        
+
     Returns:
         DatasetDict with normalized integer labels
     """
+
     def _normalize(example: dict) -> dict:
         label = example["label"]
-        
+
         # Handle different types
         if isinstance(label, str):
             label_lower = label.lower().strip()
@@ -123,9 +127,9 @@ def normalize_labels(ds: DatasetDict) -> DatasetDict:
             example["label"] = int(label)
         else:
             raise ValueError(f"Unknown label type: {type(label)}")
-        
+
         return example
-    
+
     return ds.map(_normalize, writer_batch_size=100, desc="Normalizing labels")
 
 
@@ -157,11 +161,12 @@ def attach_metadata(ds: DatasetDict, source: str) -> DatasetDict:
     )
 
 
-def create_stratified_splits(
-    dataset: Dataset,
-    config: TrainConfig
-) -> DatasetDict:
+def create_stratified_splits(dataset: Dataset, config: TrainConfig) -> DatasetDict:
     """Create 3-way stratified train/val_model/val_calib/test splits.
+
+    Stratifies by domain×label when domain_type column is available,
+    falling back to label-only if domain info is missing or has too few
+    samples per combination.
 
     Uses sklearn + .select() to avoid pyarrow offset overflow.
     """
@@ -170,9 +175,23 @@ def create_stratified_splits(
     indices = np.arange(total)
     holdout_size = config.val_model_split + config.val_calib_split + config.test_split
 
+    # Build stratification key: domain×label if available, else label only
+    if "domain_type" in dataset.features:
+        domains = np.array(dataset["domain_type"])
+        strat_key = np.array([f"{d}_{l}" for d, l in zip(domains, labels)])
+        unique, counts = np.unique(strat_key, return_counts=True)
+        min_count = counts.min()
+        if min_count < 2:
+            print(f"  Domain×label strat: {len(unique)} combos, min count={min_count} — falling back to label-only")
+            strat_key = labels
+        else:
+            print(f"  Domain×label strat: {len(unique)} combos, min count={min_count}")
+    else:
+        strat_key = labels
+
     # Split: train vs holdout
     train_idx, holdout_idx = train_test_split(
-        indices, test_size=holdout_size, stratify=labels, random_state=config.seed
+        indices, test_size=holdout_size, stratify=strat_key, random_state=config.seed
     )
 
     # Split holdout: val_model vs (val_calib + test)
@@ -199,17 +218,19 @@ def create_stratified_splits(
     test_ds = dataset.select(test_idx)
 
     print(f"Created splits:")
-    print(f"  Train:      {len(train_ds):5d} ({len(train_ds)/total:.1%})")
-    print(f"  Val Model:  {len(val_model_ds):5d} ({len(val_model_ds)/total:.1%})")
-    print(f"  Val Calib:  {len(val_calib_ds):5d} ({len(val_calib_ds)/total:.1%})")
-    print(f"  Test:       {len(test_ds):5d} ({len(test_ds)/total:.1%})")
+    print(f"  Train:      {len(train_ds):5d} ({len(train_ds) / total:.1%})")
+    print(f"  Val Model:  {len(val_model_ds):5d} ({len(val_model_ds) / total:.1%})")
+    print(f"  Val Calib:  {len(val_calib_ds):5d} ({len(val_calib_ds) / total:.1%})")
+    print(f"  Test:       {len(test_ds):5d} ({len(test_ds) / total:.1%})")
 
-    return DatasetDict({
-        "train": train_ds,
-        "val_model": val_model_ds,
-        "val_calib": val_calib_ds,
-        "test": test_ds,
-    })
+    return DatasetDict(
+        {
+            "train": train_ds,
+            "val_model": val_model_ds,
+            "val_calib": val_calib_ds,
+            "test": test_ds,
+        }
+    )
 
 
 def _split_validation(ds: DatasetDict, config: TrainConfig) -> DatasetDict:
@@ -222,22 +243,20 @@ def _split_validation(ds: DatasetDict, config: TrainConfig) -> DatasetDict:
     indices = np.arange(len(val_ds))
 
     # val_model (50%) vs (val_calib + test) (50%)
-    vm_idx, rest_idx = train_test_split(
-        indices, test_size=0.5, stratify=labels, random_state=config.seed
-    )
+    vm_idx, rest_idx = train_test_split(indices, test_size=0.5, stratify=labels, random_state=config.seed)
 
     # val_calib (50%) vs test (50%) of remaining
     rest_labels = labels[rest_idx]
-    vc_idx, test_idx = train_test_split(
-        rest_idx, test_size=0.5, stratify=rest_labels, random_state=config.seed
-    )
+    vc_idx, test_idx = train_test_split(rest_idx, test_size=0.5, stratify=rest_labels, random_state=config.seed)
 
-    return DatasetDict({
-        "train": ds["train"],
-        "val_model": val_ds.select(vm_idx),
-        "val_calib": val_ds.select(vc_idx),
-        "test": val_ds.select(test_idx),
-    })
+    return DatasetDict(
+        {
+            "train": ds["train"],
+            "val_model": val_ds.select(vm_idx),
+            "val_calib": val_ds.select(vc_idx),
+            "test": val_ds.select(test_idx),
+        }
+    )
 
 
 def _split_train_with_test(ds: DatasetDict, config: TrainConfig) -> DatasetDict:
@@ -254,16 +273,12 @@ def _split_train_with_test(ds: DatasetDict, config: TrainConfig) -> DatasetDict:
 
     # Split: train vs (val_model + val_calib)
     val_ratio = config.val_model_split + config.val_calib_split
-    train_idx, val_idx = train_test_split(
-        indices, test_size=val_ratio, stratify=labels, random_state=config.seed
-    )
+    train_idx, val_idx = train_test_split(indices, test_size=val_ratio, stratify=labels, random_state=config.seed)
 
     # Split val into val_model and val_calib
     val_labels = labels[val_idx]
     calib_ratio = config.val_calib_split / (config.val_model_split + config.val_calib_split)
-    vm_idx, vc_idx = train_test_split(
-        val_idx, test_size=calib_ratio, stratify=val_labels, random_state=config.seed
-    )
+    vm_idx, vc_idx = train_test_split(val_idx, test_size=calib_ratio, stratify=val_labels, random_state=config.seed)
 
     new_train = train_ds.select(train_idx)
     val_model_ds = train_ds.select(vm_idx)
@@ -271,77 +286,78 @@ def _split_train_with_test(ds: DatasetDict, config: TrainConfig) -> DatasetDict:
 
     total = len(train_ds) + len(test_ds)
     print(f"Created splits (from train + existing test):")
-    print(f"  Train:      {len(new_train):5d} ({len(new_train)/total:.1%})")
-    print(f"  Val Model:  {len(val_model_ds):5d} ({len(val_model_ds)/total:.1%})")
-    print(f"  Val Calib:  {len(val_calib_ds):5d} ({len(val_calib_ds)/total:.1%})")
-    print(f"  Test:       {len(test_ds):5d} ({len(test_ds)/total:.1%})")
+    print(f"  Train:      {len(new_train):5d} ({len(new_train) / total:.1%})")
+    print(f"  Val Model:  {len(val_model_ds):5d} ({len(val_model_ds) / total:.1%})")
+    print(f"  Val Calib:  {len(val_calib_ds):5d} ({len(val_calib_ds) / total:.1%})")
+    print(f"  Test:       {len(test_ds):5d} ({len(test_ds) / total:.1%})")
 
-    return DatasetDict({
-        "train": new_train,
-        "val_model": val_model_ds,
-        "val_calib": val_calib_ds,
-        "test": test_ds,
-    })
+    return DatasetDict(
+        {
+            "train": new_train,
+            "val_model": val_model_ds,
+            "val_calib": val_calib_ds,
+            "test": test_ds,
+        }
+    )
 
 
 def _merge_zod(ds: DatasetDict, config: TrainConfig) -> DatasetDict:
     """Merge ZOD dataset into training split only.
-    
+
     ZOD is loaded via imagefolder and merged into train ONLY.
     Val and test remain Natix-only for fair evaluation.
-    
+
     Args:
         ds: DatasetDict with Natix data
         config: Configuration with zod_data_dir
-        
+
     Returns:
         DatasetDict with ZOD merged into train
     """
     zod_path = Path(config.zod_data_dir)
-    
+
     if not zod_path.exists():
         warnings.warn(
-            f"ZOD data directory not found: {zod_path}. "
-            f"Skipping ZOD merge. Set use_zod=False to suppress this warning."
+            f"ZOD data directory not found: {zod_path}. Skipping ZOD merge. Set use_zod=False to suppress this warning."
         )
         return ds
-    
+
     # Load ZOD as imagefolder
     zod = load_dataset("imagefolder", data_dir=str(zod_path))
-    
+
     # Normalize and attach metadata
     zod = normalize_labels(zod)
     zod = attach_metadata(zod, source="zod")
-    
+
     # Merge into train only
     original_train_size = len(ds["train"])
     ds["train"] = concatenate_datasets([ds["train"], zod["train"]])
-    
+
     print(f"Merged ZOD into training:")
     print(f"  Original train: {original_train_size}")
     print(f"  ZOD train:      {len(zod['train'])}")
     print(f"  Combined:       {len(ds['train'])}")
-    
+
     return ds
 
 
 def get_dataset_info(ds: DatasetDict) -> dict:
     """Get summary statistics about the dataset.
-    
+
     Args:
         ds: DatasetDict
-        
+
     Returns:
         Dictionary with statistics per split
     """
     info = {}
-    
+
     for split_name, split_ds in ds.items():
         labels = split_ds["label"]
         label_counts = {}
         for label in set(labels):
             label_counts[str(label)] = labels.count(label)
-        
+
         # Domain distribution
         if "domain_type" in split_ds.features:
             domains = split_ds["domain_type"]
@@ -350,11 +366,11 @@ def get_dataset_info(ds: DatasetDict) -> dict:
                 domain_counts[domain] = domains.count(domain)
         else:
             domain_counts = {}
-        
+
         info[split_name] = {
             "num_samples": len(split_ds),
             "label_counts": label_counts,
             "domain_counts": domain_counts,
         }
-    
+
     return info

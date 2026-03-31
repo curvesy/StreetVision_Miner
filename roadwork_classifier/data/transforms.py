@@ -89,7 +89,7 @@ def build_train_transform(
         A.RandomResizedCrop(
             size=(size, size),
             scale=(crop_scale_min, 1.0),
-            interpolation=1,  # bilinear
+            interpolation=4,  # LANCZOS — matches eval resize for consistent sharpness
         )
     )
     transforms.append(A.HorizontalFlip(p=0.5))
