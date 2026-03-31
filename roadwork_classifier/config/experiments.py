@@ -524,7 +524,7 @@ _siglip2_base = replace(
     pooling="cls",
     head_dropout=0.35,
     label_smoothing=0.05,
-    gradient_checkpointing=True,
+    gradient_checkpointing=True,  # adapter fix enables GC + PEFT compatibility
     # STAGE 1: DoRA (frozen backbone)
     epochs_smoke=1,
     epochs_peft=40,
