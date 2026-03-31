@@ -235,8 +235,8 @@ def build_loss(config: TrainConfig) -> nn.Module:
         from timm.loss import AsymmetricLossSingleLabel
 
         return AsymmetricLossSingleLabel(
-            gamma_pos=getattr(config, "asl_gamma_pos", 1.0),
-            gamma_neg=getattr(config, "asl_gamma_neg", 4.0),
+            gamma_pos=getattr(config, "asl_gamma_pos", 0.0),
+            gamma_neg=getattr(config, "asl_gamma_neg", 2.0),
             eps=getattr(config, "label_smoothing", 0.05),
         )
 

@@ -114,8 +114,10 @@ class SigLIP2Classifier(nn.Module):
         )
 
         # ALWAYS use pooler_output (MAP head) — SigLIP2 has NO CLS token
-        if self.pool_mode in ("cls", "mean"):
+        if self.pool_mode in ("cls", "map"):
             pooled = outputs.pooler_output  # [B, 1152]
+        elif self.pool_mode == "mean":
+            pooled = outputs.last_hidden_state.mean(dim=1)  # [B, 1152] — true mean, NOT MAP head
         elif self.pool_mode in ("cls_mean", "map_patch_cat"):
             map_feat = outputs.pooler_output  # [B, 1152]
             patch_mean = outputs.last_hidden_state.mean(dim=1)  # [B, 1152]
