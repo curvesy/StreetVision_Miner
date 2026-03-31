@@ -320,6 +320,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
             run_name=f"{config.run_name}_partial",
             torch_compile=False,  # compile crashes with unfrozen blocks + flash_attention
             mixing_mode="none",  # CutMix/MixUp destabilizes Stage 2 full FT (soft labels prevent sharp boundaries)
+            lr_scheduler="cosine",  # Stage 2: cosine decay appropriate for longer unfrozen training
         )
 
         partial_dir = Path(config.output_root) / f"{config.run_name}_partial"
