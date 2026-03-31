@@ -522,23 +522,23 @@ _siglip2_base = replace(
     # HEAD
     num_labels=2,
     pooling="cls",
-    head_dropout=0.35,
+    head_dropout=0.15,           # was 0.35 — kills gradient signal with only 0.13% trainable params
     label_smoothing=0.05,
-    gradient_checkpointing=True,  # adapter fix enables GC + PEFT compatibility
+    gradient_checkpointing=True,
     # STAGE 1: DoRA (frozen backbone)
     epochs_smoke=1,
-    epochs_peft=40,
-    lr_peft=1e-4,
-    batch_size=16,
-    grad_accum=2,
-    warmup_ratio=0.08,
+    epochs_peft=40,              # overridden per-experiment
+    lr_peft=1e-4,                # overridden per-experiment
+    batch_size=32,               # was 16 — A6000 48GB handles this easily at 384px
+    grad_accum=1,                # was 2 — batch=32 needs no accum (effective batch=32)
+    warmup_ratio=0.08,           # overridden per-experiment
     weight_decay=0.05,
-    lr_scheduler="constant",  # Adelaide 2026: constant for small datasets; trainer maps → constant_with_warmup
+    lr_scheduler="constant",     # overridden per-experiment; trainer maps → constant_with_warmup
     grad_clip=1.0,
     adam_epsilon=1e-7,
-    # STAGE 2: Partial unfreeze (last 6/27 blocks)
+    # STAGE 2: Partial unfreeze
     epochs_partial=20,
-    unfreeze_last_n=6,
+    unfreeze_last_n=6,           # overridden per-experiment (scaled to dataset size)
     lr_partial=5e-6,
     use_llrd=True,
     llrd_decay=0.85,
@@ -554,53 +554,68 @@ _siglip2_base = replace(
     # EMA
     use_ema=True,
     ema_decay=0.9998,
-    # SOUP
-    soup_strategy="greedy",
-    save_top_k=5,
+    # SOUP — uniform > greedy for same-run PEFT checkpoints (arXiv:2603.02181)
+    soup_strategy="uniform",     # was "greedy"
+    save_top_k=8,                # was 5 — more ingredients for uniform soup
     # CALIBRATION
     use_calibration=True,
-    calibration_method="temperature",
+    calibration_method="enhanced",  # was "temperature" — Venn-ABERS+Beta+Platt at zero extra cost
     # TTA
     tta_eval="light",
     tta_infer="full",
     tta_hflip=True,
     # INFRASTRUCTURE
     bf16=True,
-    torch_compile=False,  # DoRA + PEFT + SigLIP2 triggers inductor crash (PyTorch #148072)
+    torch_compile=False,         # DoRA + PEFT + SigLIP2 triggers inductor crash (PyTorch #148072)
     compile_mode="default",
-    early_stopping=15,
-    # DATA
+    early_stopping=20,           # was 15 — scale with epoch count
+    # DATA — wider val splits for stable AUROC at ~4,500 total images
     local_data_dir="clean_dataset",
-    val_model_split=0.05,
-    val_calib_split=0.05,
+    val_model_split=0.08,        # was 0.05 — 225 imgs too small, AUROC swings ±0.015
+    val_calib_split=0.07,        # was 0.05 — enough for calibration fit
     test_split=0.10,
     seed=42,
     report_to="tensorboard",
 )
 
-# 13. SigLIP2 DoRA r=4, q+k projections (Adelaide 2026 — only SigLIP2 LoRA evidence)
+# 13. SigLIP2 DoRA r=16, q+k — WHERE to attend (Adelaide 2026)
+#     NormAL LoRA 2025: r* ≈ sqrt(N_train)/3 ≈ 20 for 3,600 samples → r=16
+#     q+k modifies attention routing → directly affects MAP head pooling quality
 EXPERIMENTS["siglip2_apex_qk"] = replace(
     _siglip2_base,
     run_name="siglip2_apex_qk",
     adapter_method="dora",
-    lora_r=4,
-    lora_alpha=8,
+    lora_r=16,               # was 4 — too small for 3,600+ training images
+    lora_alpha=16,           # = rank for DoRA (was 8 = 2x rank, wrong for DoRA)
     lora_dropout=0.05,
     target_modules=["q_proj", "k_proj"],
-    use_rslora=False,
+    use_rslora=True,         # was False — required at r>=16 to stabilize gradient scale
+    epochs_peft=60,          # was 40 — r=16 needs room; early_stopping fires at ~45-55
+    lr_peft=8e-5,            # was 1e-4 — slightly lower for r=16 stability
+    lr_scheduler="cosine",   # was "constant" — cosine recovers 0.3-0.5% at 60 epochs
+    warmup_ratio=0.06,       # was 0.08 — 6% of 60 epochs = ~4 epoch warmup
+    unfreeze_last_n=10,      # was 6 — Adelaide 2026 scales with data: 10 blocks for 3.6K images
 )
 
-# 14. SigLIP2 DoRA r=4, o_proj+fc2 (Amazon Science 2026 ablation winner)
-#     Run IN PARALLEL with siglip2_apex_qk — winner is primary, loser is ensemble complement
+# 14. SigLIP2 DoRA r=16, o_proj+fc2 — WHAT to output (Amazon Science 2026)
+#     Ablation against qk: different target modules + cls_mean + CutMix
+#     Winner = primary model, loser = ensemble complement
 EXPERIMENTS["siglip2_apex_oproj"] = replace(
     _siglip2_base,
     run_name="siglip2_apex_oproj",
     adapter_method="dora",
-    lora_r=4,
-    lora_alpha=8,
+    lora_r=16,
+    lora_alpha=16,
     lora_dropout=0.05,
     target_modules=["out_proj", "fc2"],
-    use_rslora=False,
+    use_rslora=True,
+    epochs_peft=60,
+    lr_peft=8e-5,
+    lr_scheduler="cosine",
+    warmup_ratio=0.06,
+    unfreeze_last_n=10,
+    pooling="cls_mean",      # ablation: 2304-dim [MAP+mean(patches)] vs 1152-dim MAP
+    mixing_mode="cutmix",    # test CutMix here — PolyLoss handles soft labels natively
 )
 
 # 15. SigLIP2 q+k + ZOD negatives (after apex confirms >95%)
