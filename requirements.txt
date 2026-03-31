@@ -1,14 +1,6 @@
-pyarrow
-pandas
-numpy
-pillow
-datasets
-transformers
-torch
-torchvision
-tqdm
-tensorboardX
-scikit-learn
-accelerate
-tensorboard
-zod[cli]
+# Pinned dependencies are in roadwork_classifier/requirements.txt
+# Install from the package directory:
+#
+#   cd roadwork_classifier
+#   pip install -r requirements.txt
+#   pip install -e .

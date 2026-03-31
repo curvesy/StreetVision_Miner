@@ -669,9 +669,13 @@ class TrainConfig:
                     f"resolutions {valid_dinov3} - may affect performance"
                 )
         elif self.backbone_type == "siglip2":
-            valid_siglip2 = [224, 384]
-            if self.image_size not in valid_siglip2:
-                warnings_list.append(f"SigLIP2 image_size={self.image_size} not in native resolutions {valid_siglip2}")
+            # 384 is the only native SigLIP2-SO400M resolution — 224 is a downscale,
+            # not pretrained, and degrades the MAP head's spatial representations.
+            if self.image_size != 384:
+                warnings_list.append(
+                    f"SigLIP2 image_size={self.image_size} — native is 384px. "
+                    "Non-native resolutions reduce MAP head quality significantly."
+                )
 
         # Emit warnings
         for w in warnings_list:

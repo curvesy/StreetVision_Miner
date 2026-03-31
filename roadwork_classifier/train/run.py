@@ -51,6 +51,7 @@ from ..model.dinov3 import (
     unfreeze_last_n_blocks,
 )
 from ..model.siglip2 import SigLIP2Classifier
+from ..model.cradiov4 import CRADIOv4Wrapper
 from ..model.soup import greedy_soup_peft, uniform_soup_peft
 from ..model.ema import EMACallback
 from .metrics import compute_metrics, _softmax
@@ -82,7 +83,7 @@ def _check_smoke_passed(metrics: dict, config: TrainConfig, model) -> bool:
         (metrics.get("eval_loss", 99) < 10, "Loss exploded"),
         ("eval_mcc" in metrics, "MCC metric missing"),
         ("eval_balanced_accuracy" in metrics, "balanced_accuracy missing"),
-        (isinstance(model, (DINOv3Classifier, SigLIP2Classifier)), "Model is not a supported classifier"),
+        (isinstance(model, (DINOv3Classifier, SigLIP2Classifier, CRADIOv4Wrapper)), "Model is not a supported classifier"),
         (hasattr(model, "backbone"), "Model missing backbone"),
         (hasattr(model, "classifier"), "Model missing classifier"),
         (any(p.requires_grad for p in model.classifier.parameters()), "Classifier head not trainable"),
@@ -139,6 +140,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
     # === Load data ===
     print("Loading dataset...")
     ds = load_natix(config)
+    ds = ds.map(tag_domain)  # required for per-domain calibration metrics
 
     splits_info = {
         "train": len(ds["train"]),
@@ -334,7 +336,9 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         trainer.train(resume_from_checkpoint=resume_ckpt)
 
         # Merge adapters after Stage 2 training, then save full state
-        model.backbone = model.backbone.merge_and_unload()
+        # Guard: only merge if backbone is still a PEFT model (adapter_method="none" skips this)
+        if hasattr(model.backbone, "merge_and_unload"):
+            model.backbone = model.backbone.merge_and_unload()
         _save_full_model(model, run_dir / "stage2_partial")
 
         val_metrics = trainer.evaluate(eval_dataset=ds["val_model"])
@@ -392,9 +396,9 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
 
         # Fit calibrator (EnhancedCalibrator doesn't take domains)
         if cal_method in ("enhanced", "temperature"):
-            calibrator.fit(cal_probs, cal_labels, cal_logits)
+            calibrator.fit(cal_probs, cal_labels, logits=cal_logits)
         else:
-            calibrator.fit(cal_probs, cal_labels, cal_domains, cal_logits)
+            calibrator.fit(cal_probs, cal_labels, cal_domains, logits=cal_logits)
 
         # Save calibrator
         import pickle

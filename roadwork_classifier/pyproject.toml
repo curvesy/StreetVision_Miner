@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "roadwork-classifier"
 version = "2.0.0"
-description = "Production-grade roadwork detection from dashcam images using DINOv3 + C-RADIOv4"
+description = "Production-grade roadwork detection from dashcam images using SigLIP2, DINOv3, and C-RADIOv4"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
