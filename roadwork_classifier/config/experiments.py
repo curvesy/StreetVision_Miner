@@ -532,7 +532,7 @@ _siglip2_base = replace(
     grad_accum=2,
     warmup_ratio=0.08,
     weight_decay=0.05,
-    lr_scheduler="constant",
+    lr_scheduler="cosine",  # SigLIP2 2026 standard: warmup + cosine decay
     grad_clip=1.0,
     adam_epsilon=1e-7,
     # STAGE 2: Partial unfreeze (last 6/27 blocks)
