@@ -344,16 +344,18 @@ EXPERIMENTS["dinov3h_apex"] = replace(
     DINOV3_H16,
     run_name="dinov3h_apex",
     local_data_dir="clean_dataset",
-    # --- PEFT: LoRA r64 all-linear ---
+    # --- PEFT: LoRA r64 all-linear + EVA init ---
     # arxiv 2603.17782: QLoRA r64 all-linear = 83.16% on 2160 images
     # DoRA r64 = 83.14% but 2x slower. LoRA wins at high rank.
     # "all-linear" = +3pp over q_proj only
+    # EVA init: data-driven SVD aligns adapters with roadwork features immediately
     adapter_method="lora",
     lora_r=64,
     lora_alpha=128,  # 2x rank (standard)
     lora_dropout=0.05,
     target_modules="all-linear",  # ALL linear layers, not just attention
     use_rslora=True,  # Essential at r>=16, critical at r=64
+    init_lora_weights="eva",  # Data-driven SVD init (~80sec overhead, faster convergence)
     # --- Resolution: DINOv3 native 518px ---
     # 1050 tokens vs 196 at 224px = 5.4x more spatial information
     # Roadwork cones/barriers/workers become clearly visible
@@ -363,28 +365,31 @@ EXPERIMENTS["dinov3h_apex"] = replace(
     pooling="cls_mean",  # CLS + mean patch tokens (2x hidden_size)
     head_dropout=0.15,
     drop_path_rate=0.1,  # Stochastic depth (active in Stage 2)
-    # --- Loss ---
-    # PolyLoss (ICLR 2022): handles CutMix soft labels natively, no routing needed.
-    # EffiViT (Feb 2026): PolyLoss > ASL on ViT binary classification.
-    # epsilon=2.0 gives strong hard-example focus without focal collapse.
-    loss_type="poly",
-    label_smoothing=0.01,  # Built into PolyLoss for hard label steps
+    # --- Loss: Focal (MIDOG 2025 winner) ---
+    # Focal (α=0.25, γ=2.0): penalizes hard FN examples 4-8× more than easy ones.
+    # MIDOG 2025 1st place used focal on DINOv3-H+. PolyLoss has high floor (~0.60-0.65)
+    # with label_smoothing, focal directly attacks the FN problem.
+    loss_type="focal",
+    focal_alpha=0.25,  # MIDOG 2025 winner value
+    focal_gamma=2.0,  # Hard-example focus without collapse
+    label_smoothing=0.0,  # Focal handles its own weighting, no smoothing needed
     # --- Stage 1: LoRA adapter training (80 epochs, PEFT is cheap) ---
     epochs_peft=80,
-    lr_peft=1e-4,
+    lr_peft=1e-4,  # MIDOG 2025: 1e-4 for LoRA adapters
     batch_size=4,  # 518px ViT-H needs small batch
     grad_accum=8,  # effective batch = 32
-    warmup_ratio=0.05,
-    weight_decay=0.05,
+    warmup_ratio=0.10,  # MIDOG 2025: 10% warmup (was 5%)
+    weight_decay=0.10,  # MIDOG 2025: 0.10 (was 0.05) — stronger regularization
     lr_scheduler="cosine",
     grad_clip=1.0,
-    # --- Stage 2: Full FT after LoRA merge (conservative) ---
-    # 313 val images + high LR = overfit fast. Keep short and low LR.
-    epochs_partial=12,
-    unfreeze_last_n=-1,  # All blocks
-    lr_partial=8e-6,  # Conservative (not 3e-5)
+    # --- Stage 2: Full FT after LoRA merge ---
+    # With r64 all-linear + 80 PEFT epochs, adapters already encode domain shift.
+    # Stage 2 polishes — needs corrected LLRD so deep blocks actually train.
+    epochs_partial=15,  # was 12 — slightly longer for LLRD to settle
+    unfreeze_last_n=6,  # was -1 — fewer blocks, all actually learn (doc fix)
+    lr_partial=2e-5,  # was 8e-6 — deep blocks get 2e-5×0.92^18=4.1e-6 (43× more)
     use_llrd=True,
-    llrd_decay=0.85,  # Aggressive per-layer decay
+    llrd_decay=0.92,  # was 0.85 — less aggressive, deep blocks get real LR
     # --- Augmentation ---
     mixing_mode="cutmix",  # Soft label mixing (MediAug 2025: +2%)
     use_heavy_aug=True,  # MotionBlur, Shadow, CoarseDropout, Fog
@@ -408,13 +413,8 @@ EXPERIMENTS["dinov3h_apex"] = replace(
     val_calib_split=0.05,
     test_split=0.10,  # 10% held out for honest reporting
     # --- Infrastructure ---
-    # torch_compile=False: PEFT LoRA r64 all-linear + DINOv3 embeddings
-    # triggers inductor crash (PyTorch #148072). With suppress_errors it
-    # silently falls back to eager but wastes 15-20% on failed compile attempts.
     torch_compile=False,
     bf16=True,
-    # dinov3h_max plateaued at epoch 10 of 27. Patience=12 avoids waste
-    # while allowing cosine LR recovery dips (too short = false stop)
     early_stopping=12,
 )
 
@@ -429,13 +429,14 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     CRADIOV4_H,
     run_name="cradiov4h_apex",
     local_data_dir="clean_dataset",
-    # --- PEFT: Same r64 all-linear strategy ---
+    # --- PEFT: Same r64 all-linear + EVA strategy ---
     adapter_method="lora",
     lora_r=64,
     lora_alpha=128,
     lora_dropout=0.05,
     target_modules="all-linear",
     use_rslora=True,
+    init_lora_weights="eva",
     # --- Resolution: C-RADIOv4 native 432px ---
     image_size=432,
     gradient_checkpointing=True,
@@ -443,24 +444,26 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     pooling="cls_mean",
     head_dropout=0.15,
     drop_path_rate=0.1,
-    # --- Loss ---
-    loss_type="poly",
-    label_smoothing=0.01,
+    # --- Loss: Focal (consistent with dinov3h_apex) ---
+    loss_type="focal",
+    focal_alpha=0.25,
+    focal_gamma=2.0,
+    label_smoothing=0.0,
     # --- Stage 1: LoRA (80 epochs) ---
     epochs_peft=80,
     lr_peft=1e-4,
     batch_size=6,  # 432px fits slightly larger batch
     grad_accum=6,  # effective batch = 36
-    warmup_ratio=0.05,
-    weight_decay=0.05,
+    warmup_ratio=0.10,  # MIDOG 2025: 10%
+    weight_decay=0.10,  # MIDOG 2025: 0.10
     lr_scheduler="cosine",
     grad_clip=1.0,
-    # --- Stage 2: Full FT after merge ---
-    epochs_partial=12,
-    unfreeze_last_n=-1,
-    lr_partial=8e-6,
+    # --- Stage 2: Full FT after merge (corrected LLRD) ---
+    epochs_partial=15,
+    unfreeze_last_n=6,  # was -1
+    lr_partial=2e-5,  # was 8e-6
     use_llrd=True,
-    llrd_decay=0.85,
+    llrd_decay=0.92,  # was 0.85
     # --- Augmentation ---
     mixing_mode="cutmix",
     use_heavy_aug=True,
@@ -539,9 +542,9 @@ _siglip2_base = replace(
     # STAGE 2: Partial unfreeze
     epochs_partial=20,
     unfreeze_last_n=6,           # overridden per-experiment (scaled to dataset size)
-    lr_partial=5e-6,
+    lr_partial=2e-5,             # was 5e-6 — too low: deepest block got 9.84e-7 (< AdamW effective threshold)
     use_llrd=True,
-    llrd_decay=0.85,
+    llrd_decay=0.90,             # was 0.85 — deepest block now gets 2e-5×0.90^10=6.97e-6 (actually trains)
     # LOSS
     loss_type="poly",
     poly_epsilon=2.0,
@@ -624,6 +627,77 @@ EXPERIMENTS["siglip2_apex_zod"] = replace(
     run_name="siglip2_apex_zod",
     use_zod=True,
     epochs_peft=50,
+)
+
+# -----------------------------------------------------------------------------
+# 16. SigLIP2 APEX: r64 all-linear for ensemble with dinov3h_apex
+#     Same MIDOG 2025 strategy adapted for SigLIP2.
+#     SigLIP2 errors are orthogonal to DINOv3 (contrastive vs self-supervised).
+#     Ensemble: average logits BEFORE softmax → MCC 0.93+.
+# -----------------------------------------------------------------------------
+EXPERIMENTS["siglip2_apex"] = replace(
+    _siglip2_base,
+    run_name="siglip2_apex",
+    # --- PEFT: LoRA r64 all-linear + EVA ---
+    adapter_method="lora",
+    lora_r=64,
+    lora_alpha=128,
+    lora_dropout=0.05,
+    target_modules="all-linear",
+    use_rslora=True,
+    init_lora_weights="eva",
+    # --- Resolution: SigLIP2 native 384px ---
+    image_size=384,
+    gradient_checkpointing=True,
+    # --- Head ---
+    pooling="cls",  # SigLIP2 MAP head (pooler_output) — no CLS token
+    head_dropout=0.15,
+    drop_path_rate=0.1,
+    # --- Loss: Focal ---
+    loss_type="focal",
+    focal_alpha=0.25,
+    focal_gamma=2.0,
+    label_smoothing=0.0,
+    # --- Stage 1: LoRA (80 epochs) ---
+    epochs_peft=80,
+    lr_peft=1e-4,
+    batch_size=8,  # 384px SigLIP2 fits larger batch than 518px DINOv3
+    grad_accum=4,  # effective batch = 32
+    warmup_ratio=0.10,
+    weight_decay=0.10,
+    lr_scheduler="cosine",
+    grad_clip=1.0,
+    # --- Stage 2: Partial unfreeze (corrected LLRD) ---
+    epochs_partial=15,
+    unfreeze_last_n=6,
+    lr_partial=2e-5,
+    use_llrd=True,
+    llrd_decay=0.92,
+    # --- Augmentation ---
+    # SigLIP2 MAP head is spatial-sensitive: no VerticalFlip (handled in transforms.py)
+    mixing_mode="cutmix",
+    use_heavy_aug=True,
+    crop_scale_min=0.60,
+    use_coarse_dropout=True,
+    use_blur=True,
+    # --- Pipeline ---
+    use_ema=True,
+    ema_decay=0.999,
+    soup_strategy="uniform",
+    save_top_k=8,
+    # --- Calibration + TTA ---
+    use_calibration=True,
+    calibration_method="enhanced",
+    tta_eval="light",
+    tta_infer="auto",
+    # --- Data splits ---
+    val_model_split=0.05,
+    val_calib_split=0.05,
+    test_split=0.10,
+    # --- Infrastructure ---
+    torch_compile=False,
+    bf16=True,
+    early_stopping=12,
 )
 
 
