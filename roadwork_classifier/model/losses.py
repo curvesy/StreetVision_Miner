@@ -142,9 +142,11 @@ class FocalLoss(nn.Module):
         # Standard cross-entropy
         ce = F.cross_entropy(logits, labels, reduction="none")
 
-        # Focal weighting: (1 - pt)^gamma
+        # Focal weighting: per-class alpha (RetinaNet convention)
+        # alpha_t = alpha for positive class, (1 - alpha) for negative class
         pt = torch.exp(-ce)
-        focal_weight = self.alpha * (1 - pt) ** self.gamma
+        alpha_t = torch.where(labels == 1, self.alpha, 1.0 - self.alpha)
+        focal_weight = alpha_t * (1 - pt) ** self.gamma
 
         loss = focal_weight * ce
 
@@ -166,9 +168,11 @@ class FocalLoss(nn.Module):
         log_probs = F.log_softmax(logits, dim=-1)
         ce = -(soft_labels * log_probs).sum(dim=-1)
 
-        # Focal weighting
+        # Per-class alpha weighted by soft label mixture
+        # soft_labels[:, 1] = positive class weight in the mix
+        alpha_t = self.alpha * soft_labels[:, 1] + (1.0 - self.alpha) * soft_labels[:, 0]
         probs = torch.exp(-ce)
-        focal_weight = self.alpha * (1 - probs) ** self.gamma
+        focal_weight = alpha_t * (1 - probs) ** self.gamma
 
         loss = focal_weight * ce
 

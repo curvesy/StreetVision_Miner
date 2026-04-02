@@ -125,7 +125,7 @@ EXPERIMENTS["dinov3h_apex"] = replace(
     # --- Calibration + TTA ---
     use_calibration=True,
     calibration_method="enhanced",  # Venn-ABERS + Beta + Platt + ATS-CP
-    tta_eval="light",  # orig + hflip during training eval
+    tta_eval="none",  # no TTA during training eval — avoids threshold mismatch with inference
     tta_infer="auto",  # Full TTA only on uncertain samples
     # --- Data splits ---
     val_model_split=0.05,
@@ -181,6 +181,51 @@ EXPERIMENTS["dinov3h_apex_lr_1e4"] = replace(
 EXPERIMENTS["dinov3h_apex_lr_2e4"] = replace(
     EXPERIMENTS["dinov3h_apex"],
     run_name="dinov3h_apex_lr_2e4",
+    lr_peft=2e-4,
+    epochs_peft=10,
+    epochs_partial=0,
+    save_top_k=2,
+    early_stopping=0,
+    soup_strategy="none",
+)
+
+# -----------------------------------------------------------------------------
+# 4b. RANK COMPARISON: r=16 vs r=64 on your ~10K dataset
+#     MIDOG 2025 winner used r=8. March 2026 QLoRA paper says r=64 for >5K.
+#     With all-linear targeting, r=16 spreads across many matrices.
+#     Run alongside LR grid to answer: does r=64 overfit your data?
+# -----------------------------------------------------------------------------
+EXPERIMENTS["dinov3h_apex_r16_lr_5e5"] = replace(
+    EXPERIMENTS["dinov3h_apex"],
+    run_name="dinov3h_apex_r16_lr_5e5",
+    lora_r=16,
+    lora_alpha=32,  # 2x rank (standard)
+    lr_peft=5e-5,
+    epochs_peft=10,
+    epochs_partial=0,
+    save_top_k=2,
+    early_stopping=0,
+    soup_strategy="none",
+)
+
+EXPERIMENTS["dinov3h_apex_r16_lr_1e4"] = replace(
+    EXPERIMENTS["dinov3h_apex"],
+    run_name="dinov3h_apex_r16_lr_1e4",
+    lora_r=16,
+    lora_alpha=32,
+    lr_peft=1e-4,
+    epochs_peft=10,
+    epochs_partial=0,
+    save_top_k=2,
+    early_stopping=0,
+    soup_strategy="none",
+)
+
+EXPERIMENTS["dinov3h_apex_r16_lr_2e4"] = replace(
+    EXPERIMENTS["dinov3h_apex"],
+    run_name="dinov3h_apex_r16_lr_2e4",
+    lora_r=16,
+    lora_alpha=32,
     lr_peft=2e-4,
     epochs_peft=10,
     epochs_partial=0,
@@ -249,7 +294,7 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     # --- Calibration + TTA ---
     use_calibration=True,
     calibration_method="enhanced",
-    tta_eval="light",
+    tta_eval="none",  # no TTA during training eval — threshold mismatch prevention
     tta_infer="auto",
     # --- Data splits ---
     val_model_split=0.05,
