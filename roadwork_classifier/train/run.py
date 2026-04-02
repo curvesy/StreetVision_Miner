@@ -233,7 +233,6 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         if config.adapter_method == "lora" and getattr(config, "init_lora_weights", None) == "eva":
             try:
                 from peft import initialize_lora_eva_weights
-                from peft import EvaConfig
 
                 print("Initializing EVA LoRA weights...")
 
@@ -251,17 +250,13 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
                     num_workers=0,
                 )
 
+                # eva_config is already set in LoraConfig (adapters.py)
+                # initialize_lora_eva_weights only takes model + dataloader + prepare fns
                 initialize_lora_eva_weights(
                     model.backbone,
                     dataloader=eva_loader,
                     prepare_model_inputs_fn=vision_prepare_model_inputs_fn,
                     prepare_layer_inputs_fn=vision_prepare_layer_inputs_fn,
-                    eva_config=EvaConfig(
-                        rho=2.0,
-                        whiten=True,
-                        adjust_scaling_factors=True,
-                        use_label_mask=False,
-                    ),
                 )
                 print("EVA initialization complete")
 
