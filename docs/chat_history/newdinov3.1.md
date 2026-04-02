@@ -438,3 +438,36 @@ The plateau at MCC 0.7472 is caused by a single mathematical failure: `llrd_deca
   ├─────┼────────────────────┼───────────────┼─────────┼──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
   │ 18  │ crop_scale_min     │ 0.60          │ 0.65    │ 0.60 is aggressive for 4,500 images. 0.65 is research default for ViT small-data                                                     │
   └─────┴────────────────────┴───────────────┴─────────┴──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+Yes: follow **most** of your agent’s DINOv3 plan, but in a stricter order. The right move is one clean DINOv3 run first, not DINOv3 + SigLIP2 + ensemble all at once, because the strongest evidence you have is that DINOv3 can already win small, specialized binary tasks with PEFT alone, while your current failure is specifically caused by bad Stage 2 LLRD rather than proof that DINO itself is wrong. [arxiv](https://arxiv.org/abs/2508.21041)
+
+## Do first
+
+First, do the data audit before any new training: run FiftyOne-style curation/mistakenness review on the hardest samples and manually inspect the top suspicious images, because curation-before-annotation and embedding-based error discovery are exactly the kind of workflow Voxel51 recommends for efficient model improvement. [voxel51](https://voxel51.com/blog/curation-annotation-efficient-ml-workflows-fiftyone)
+
+Second, launch one **single** DINOv3 apex experiment with these changes kept: all-linear LoRA, rank 64, RSLoRA, EVA init, focal loss, no CutMix, CLS pooling, lr_peft=1e-4, warmup 0.10, weight decay 0.10, and 518px if it fits reliably. The March 2026 PEFT paper supports all-linear rank 64 as the strongest adapter configuration, and the MIDOG-winning DINOv3-H+ recipe supports high PEFT LR plus focal-style training on a small specialized binary task. [arxiv](https://arxiv.org/pdf/2508.21041.pdf)
+
+Third, let that PEFT run finish and soup the best checkpoints before touching Stage 2, because model soups are a low-risk, no-inference-cost way to gain extra accuracy from multiple fine-tuned checkpoints. [arxiv](https://arxiv.org/abs/2203.05482)
+
+## Change the order
+
+The one thing I would **not** do is start with SigLIP2 ensemble work immediately. Your current code-level diagnosis already shows the present DINO failure came from exponential LR decay in Stage 2, so adding a second backbone before stabilizing one correct DINO recipe will blur the real signal and slow debugging. 
+
+Also, do not treat 518px or ensemble gains as guaranteed percentages. DINOv3’s RoPE-based design does support flexible higher-resolution use, but the evidence is stronger for the adapter recipe and training setup than for any fixed promised gain from resolution alone. [ai.meta](https://ai.meta.com/research/publications/dinov3/)
+
+## Stage 2 rule
+
+Make partial unfreeze **optional**, not mandatory. The best evidence in your stack says pure PEFT on DINOv3 can already be enough on small-domain classification, while your own code shows that if you do use Stage 2, it must be the corrected version: `unfreeze_last_n=6`, `lr_partial=2e-5`, and `llrd_decay=0.92`, otherwise the deepest blocks get effectively frozen again. [arxiv](https://arxiv.org/abs/2508.21041)
+
+So the decision rule is simple: if the corrected PEFT-only DINOv3 run is already strong, keep it frozen and go straight to soup and inference tuning; if it still stalls materially below target, then enable the corrected Stage 2. That gives you the cleanest read on whether the remaining gap is optimization, data quality, or true model ceiling. [arxiv](https://arxiv.org/abs/2203.05482)
+
+## Exact priority
+
+Do this in this order:
+
+- Data cleanup with mistakenness / hardest-sample review. [docs.voxel51](https://docs.voxel51.com/brain.html)
+- One clean DINOv3 apex PEFT run: all-linear r=64, RSLoRA, EVA, focal, no CutMix, CLS, lr_peft=1e-4. [arxiv](https://arxiv.org/pdf/2603.17782.pdf)
+- Soup top checkpoints from that run. [proceedings.mlr](https://proceedings.mlr.press/v162/wortsman22a/wortsman22a.pdf)
+- Only then try corrected Stage 2 with `6 / 2e-5 / 0.92` if needed. 
+- Only after that, add SigLIP2 as an ensemble experiment. [arxiv](https://arxiv.org/pdf/2603.17782.pdf)
+
+If you want the shortest possible answer: **your agent is mostly right, but the winning move is “one corrected DINOv3 run first, then optional Stage 2, then ensemble last.”** [arxiv](https://arxiv.org/pdf/2508.21041.pdf)
