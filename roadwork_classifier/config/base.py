@@ -31,7 +31,7 @@ from typing import Any, Literal, Optional, Union
 
 
 # Valid choices for enumerated fields
-ADAPTER_METHODS = {"lora", "dora", "delora", "none"}
+ADAPTER_METHODS = {"lora", "dora", "none"}
 BACKBONE_TYPES = {"dinov3", "cradiov4", "siglip2"}
 LOSS_TYPES = {"focal", "asl", "ce", "weighted_ce", "poly"}
 POOLING_TYPES = {"cls", "mean", "cls_mean"}

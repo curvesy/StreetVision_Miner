@@ -1,12 +1,12 @@
 """
-PEFT adapter factory for LoRA, DoRA, and DeLoRA.
+PEFT adapter factory for LoRA and DoRA.
 
 CRITICAL: PEFT wraps model.backbone ONLY, not the full DINOv3Classifier.
 The classifier head lives outside PEFT scope — save/load it separately.
 
 This module provides:
     - Runtime target module resolution (no hardcoded assumptions)
-    - LoRA, DoRA, DeLoRA support via PEFT 0.18+
+    - LoRA, DoRA support via PEFT 0.18+
     - EVA initialization for data-driven rank redistribution
     - Save/load utilities for adapter + classifier head
 """
@@ -24,15 +24,6 @@ import torch.nn as nn
 if TYPE_CHECKING:
     from .dinov3 import DINOv3Classifier
     from ..config.base import TrainConfig
-
-
-# Try to import DeLoRA (PEFT >= 0.14)
-try:
-    from peft import DeloraConfig
-
-    DELORA_AVAILABLE = True
-except ImportError:
-    DELORA_AVAILABLE = False
 
 
 # Runtime target module resolution — eliminates hardcoded assumptions
@@ -117,52 +108,43 @@ def apply_adapter(model: DINOv3Classifier, config: TrainConfig) -> DINOv3Classif
 
     print(f"Resolved target modules: {resolved}")
 
-    # 2. Build adapter config
-    if config.adapter_method == "delora" and DELORA_AVAILABLE:
-        adapter_config = DeloraConfig(
-            r=config.lora_r,
-            lora_alpha=config.lora_alpha,
-            lora_dropout=config.lora_dropout,
-            target_modules=resolved,
-            bias="none",
+    # 2. Build adapter config (LoRA or DoRA — DoRA is use_dora=True in LoraConfig)
+    extra_kwargs = {}
+
+    # EVA initialization (data-driven SVD)
+    if getattr(config, "init_lora_weights", None) == "eva":
+        from peft import EvaConfig
+
+        extra_kwargs["init_lora_weights"] = "eva"
+        extra_kwargs["eva_config"] = EvaConfig(
+            rho=2.0,
+            whiten=True,  # Beneficial for vision domain
+            adjust_scaling_factors=True,  # Normalize gradient scale
+            use_label_mask=False,  # REQUIRED for image classification
         )
-    else:
-        extra_kwargs = {}
 
-        # EVA initialization (data-driven SVD)
-        if getattr(config, "init_lora_weights", None) == "eva":
-            from peft import EvaConfig
+    # Per-layer rank/alpha patterns
+    if getattr(config, "rank_pattern", None):
+        extra_kwargs["rank_pattern"] = config.rank_pattern
+    if getattr(config, "alpha_pattern", None):
+        extra_kwargs["alpha_pattern"] = config.alpha_pattern
 
-            extra_kwargs["init_lora_weights"] = "eva"
-            extra_kwargs["eva_config"] = EvaConfig(
-                rho=2.0,
-                whiten=True,  # Beneficial for vision domain
-                adjust_scaling_factors=True,  # Normalize gradient scale
-                use_label_mask=False,  # REQUIRED for image classification
-            )
+    # RSLoRA: stabilizes training at higher ranks (alpha/sqrt(r) instead of alpha/r)
+    use_rslora = getattr(config, "use_rslora", False)
 
-        # Per-layer rank/alpha patterns
-        if getattr(config, "rank_pattern", None):
-            extra_kwargs["rank_pattern"] = config.rank_pattern
-        if getattr(config, "alpha_pattern", None):
-            extra_kwargs["alpha_pattern"] = config.alpha_pattern
-
-        # RSLoRA: stabilizes training at higher ranks (alpha/sqrt(r) instead of alpha/r)
-        use_rslora = getattr(config, "use_rslora", False)
-
-        # LoRA or DoRA config
-        adapter_config = LoraConfig(
-            r=config.lora_r,
-            lora_alpha=config.lora_alpha,
-            lora_dropout=config.lora_dropout,
-            target_modules=resolved,
-            bias="none",
-            use_dora=(config.adapter_method == "dora"),
-            use_rslora=use_rslora,
-            # NO task_type — PeftModelForFeatureExtraction hijacks forward()
-            # and injects inputs_embeds, colliding with SiglipVisionModel internals
-            **extra_kwargs,
-        )
+    # LoRA or DoRA config
+    adapter_config = LoraConfig(
+        r=config.lora_r,
+        lora_alpha=config.lora_alpha,
+        lora_dropout=config.lora_dropout,
+        target_modules=resolved,
+        bias="none",
+        use_dora=(config.adapter_method == "dora"),
+        use_rslora=use_rslora,
+        # NO task_type — PeftModelForFeatureExtraction hijacks forward()
+        # and injects inputs_embeds, colliding with SiglipVisionModel internals
+        **extra_kwargs,
+    )
 
     # 3. Wrap BACKBONE only — classifier head is outside PEFT
     model.backbone = get_peft_model(model.backbone, adapter_config)

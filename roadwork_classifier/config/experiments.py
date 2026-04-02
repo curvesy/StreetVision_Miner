@@ -58,11 +58,11 @@ EXPERIMENTS["dinov3h_simple_ft"] = replace(
     pooling="cls_mean",
     head_dropout=0.1,
     drop_path_rate=0.0,
-    # Loss — ASL (weighted_ce was backwards: punished FP 4x > FN → threshold 0.91)
-    loss_type="asl",
-    asl_gamma_neg=2.0,
-    asl_gamma_pos=0.0,
-    label_smoothing=0.05,
+    # Loss — Focal (ASL is multi-label, wrong for binary single-label)
+    loss_type="focal",
+    focal_alpha=0.25,
+    focal_gamma=2.0,
+    label_smoothing=0.0,
     # Training — simple, proven
     epochs_peft=30,
     lr_peft=2e-5,
@@ -120,11 +120,11 @@ EXPERIMENTS["dinov3h_final"] = replace(
     pooling="cls_mean",
     head_dropout=0.15,
     drop_path_rate=0.1,
-    # Loss — ASL with balanced gamma (ZOD changes ratio to 61/39)
-    loss_type="asl",
-    label_smoothing=0.03,
-    asl_gamma_neg=2.0,  # was hardcoded 4.0 — too aggressive for 61/39
-    asl_gamma_pos=0.0,  # standard for binary
+    # Loss — Focal (ASL is multi-label, wrong for binary single-label)
+    loss_type="focal",
+    focal_alpha=0.25,
+    focal_gamma=2.0,
+    label_smoothing=0.0,
     # Stage 1: DoRA adapter (60 epochs)
     epochs_peft=60,
     lr_peft=1e-4,
@@ -243,11 +243,11 @@ EXPERIMENTS["dinov3h_max"] = replace(
     pooling="cls_mean",
     head_dropout=0.2,
     drop_path_rate=0.0,
-    # Loss — ASL (weighted_ce was backwards: punished FP 4x > FN → threshold 0.91)
-    loss_type="asl",
-    asl_gamma_neg=2.0,  # consistent with dinov3h_max_dora; 4.0 too aggressive
-    asl_gamma_pos=0.0,  # don't down-weight majority class
-    label_smoothing=0.03,  # ignored by ASL (timm eps=0.1 IS smoothing), harmless
+    # Loss — Focal (ASL is multi-label, wrong for binary single-label)
+    loss_type="focal",
+    focal_alpha=0.25,
+    focal_gamma=2.0,
+    label_smoothing=0.0,
     # Training
     epochs_peft=40,
     lr_peft=5e-5,  # was 2e-5; LLRD gives deepest layers ~1.5e-6 (safe)
@@ -494,6 +494,81 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
 # 11. APEX 384: VRAM fallback for 24GB GPUs (RTX 4090 / 3090)
 #     Same as dinov3h_apex but at 384px native DINOv3 resolution
 # -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+# LR SENSITIVITY GRID — Run BEFORE committing to 80-epoch apex run
+# Jan 2026 LoRA survey (arXiv:2601.22708): LR is the single most dominant
+# LoRA hyperparameter — more important than rank, target modules, or init.
+# Cost: ~3 GPU hours total. Saves 18 wasted hours if 1e-4 isn't optimal.
+# Pick the LR with best val AUROC at epoch 10, then run full apex.
+# -----------------------------------------------------------------------------
+EXPERIMENTS["dinov3h_apex_lr_5e5"] = replace(
+    EXPERIMENTS["dinov3h_apex"],
+    run_name="dinov3h_apex_lr_5e5",
+    lr_peft=5e-5,
+    epochs_peft=10,
+    epochs_partial=0,  # Stage 1 only — quick grid
+    save_top_k=2,
+    early_stopping=0,
+    soup_strategy="none",
+)
+
+EXPERIMENTS["dinov3h_apex_lr_1e4"] = replace(
+    EXPERIMENTS["dinov3h_apex"],
+    run_name="dinov3h_apex_lr_1e4",
+    lr_peft=1e-4,
+    epochs_peft=10,
+    epochs_partial=0,
+    save_top_k=2,
+    early_stopping=0,
+    soup_strategy="none",
+)
+
+EXPERIMENTS["dinov3h_apex_lr_2e4"] = replace(
+    EXPERIMENTS["dinov3h_apex"],
+    run_name="dinov3h_apex_lr_2e4",
+    lr_peft=2e-4,
+    epochs_peft=10,
+    epochs_partial=0,
+    save_top_k=2,
+    early_stopping=0,
+    soup_strategy="none",
+)
+
+# Same grid for C-RADIOv4 (different backbone may prefer different LR)
+EXPERIMENTS["cradiov4h_apex_lr_5e5"] = replace(
+    EXPERIMENTS["cradiov4h_apex"],
+    run_name="cradiov4h_apex_lr_5e5",
+    lr_peft=5e-5,
+    epochs_peft=10,
+    epochs_partial=0,
+    save_top_k=2,
+    early_stopping=0,
+    soup_strategy="none",
+)
+
+EXPERIMENTS["cradiov4h_apex_lr_1e4"] = replace(
+    EXPERIMENTS["cradiov4h_apex"],
+    run_name="cradiov4h_apex_lr_1e4",
+    lr_peft=1e-4,
+    epochs_peft=10,
+    epochs_partial=0,
+    save_top_k=2,
+    early_stopping=0,
+    soup_strategy="none",
+)
+
+EXPERIMENTS["cradiov4h_apex_lr_2e4"] = replace(
+    EXPERIMENTS["cradiov4h_apex"],
+    run_name="cradiov4h_apex_lr_2e4",
+    lr_peft=2e-4,
+    epochs_peft=10,
+    epochs_partial=0,
+    save_top_k=2,
+    early_stopping=0,
+    soup_strategy="none",
+)
+
+
 EXPERIMENTS["dinov3h_apex_384"] = replace(
     EXPERIMENTS["dinov3h_apex"],
     run_name="dinov3h_apex_384",

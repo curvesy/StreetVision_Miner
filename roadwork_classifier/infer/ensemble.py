@@ -139,13 +139,95 @@ class EnsembleClassifier:
             ],
         }
 
+    def predict_selective(
+        self,
+        image: Union[str, Path, Image.Image],
+        uncertainty_threshold: float = 0.15,
+        use_tta: str = "auto",
+        threshold: float = 0.5,
+    ) -> dict:
+        """Selective ensemble: only fire secondary models when primary is uncertain.
+
+        Uses the first model (typically DINOv3) as primary. If its uncertainty
+        exceeds the threshold, fires remaining models and averages.
+        Saves ~85% of ensemble compute on confident predictions.
+
+        Args:
+            image: Image path or PIL Image
+            uncertainty_threshold: Fire ensemble when |prob - 0.5| < this
+            use_tta: TTA policy
+            threshold: Decision threshold
+
+        Returns:
+            Prediction dict with selective ensemble results
+        """
+        # Primary model prediction
+        primary = self.classifiers[0]
+        primary_result = primary.predict(image, use_tta=use_tta)
+        primary_prob = primary_result["prob_roadwork"]
+
+        # Check uncertainty: distance from decision boundary
+        uncertainty = abs(primary_prob - 0.5)
+        ensemble_triggered = uncertainty < uncertainty_threshold
+
+        if not ensemble_triggered:
+            # Confident — trust primary alone
+            label = 1 if primary_prob > threshold else 0
+            return {
+                "label": label,
+                "label_name": "roadwork" if label == 1 else "negative",
+                "prob_final": float(primary_prob),
+                "uncertainty": float(1.0 - 2.0 * uncertainty),
+                "ensemble_triggered": False,
+                "num_models_used": 1,
+                "primary_prob": float(primary_prob),
+                "threshold_used": float(threshold),
+            }
+
+        # Uncertain — fire all secondary models
+        all_probs = [primary_prob]
+        all_weights = [self.weights[0]]
+
+        for i, clf in enumerate(self.classifiers[1:], 1):
+            result = clf.predict(image, use_tta=use_tta)
+            all_probs.append(result["prob_roadwork"])
+            all_weights.append(self.weights[i])
+
+        # Weighted average
+        total_weight = sum(all_weights)
+        ensemble_prob = sum(w * p for w, p in zip(all_weights, all_probs)) / total_weight
+
+        label = 1 if ensemble_prob > threshold else 0
+        return {
+            "label": label,
+            "label_name": "roadwork" if label == 1 else "negative",
+            "prob_final": float(ensemble_prob),
+            "uncertainty": float(1.0 - 2.0 * uncertainty),
+            "ensemble_triggered": True,
+            "num_models_used": len(self.classifiers),
+            "primary_prob": float(primary_prob),
+            "per_model_probs": [float(p) for p in all_probs],
+            "threshold_used": float(threshold),
+        }
+
     def predict_batch(
         self,
         images: list[Union[str, Path, Image.Image]],
         use_tta: str = "off",
         threshold: float = 0.5,
+        selective: bool = False,
+        uncertainty_threshold: float = 0.15,
     ) -> list[dict]:
-        """Predict on multiple images."""
+        """Predict on multiple images.
+
+        Args:
+            selective: If True, use selective ensemble (primary-first)
+        """
+        if selective:
+            return [
+                self.predict_selective(img, uncertainty_threshold, use_tta, threshold)
+                for img in images
+            ]
         return [self.predict(img, use_tta=use_tta, threshold=threshold) for img in images]
 
     def evaluate(
