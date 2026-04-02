@@ -8,9 +8,11 @@
         "1": 4024
       },
       "source_counts": {
-        "unknown": 5000
+        "natix": 5000
       },
-      "domain_counts": {},
+      "domain_counts": {
+        "real": 5000
+      },
       "indices": [
         {
           "indices": 3440
@@ -15021,9 +15023,11 @@
         "1": 503
       },
       "source_counts": {
-        "unknown": 625
+        "natix": 625
       },
-      "domain_counts": {},
+      "domain_counts": {
+        "real": 625
+      },
       "indices": [
         {
           "indices": 1038
@@ -16909,9 +16913,11 @@
         "1": 504
       },
       "source_counts": {
-        "unknown": 626
+        "natix": 626
       },
-      "domain_counts": {},
+      "domain_counts": {
+        "real": 626
+      },
       "indices": [
         {
           "indices": 1129
@@ -18800,9 +18806,11 @@
         "1": 2063
       },
       "source_counts": {
-        "unknown": 2298
+        "natix": 2298
       },
-      "domain_counts": {}
+      "domain_counts": {
+        "real": 2298
+      }
     }
   }
 }
