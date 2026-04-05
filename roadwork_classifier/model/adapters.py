@@ -156,8 +156,17 @@ def apply_adapter(model: DINOv3Classifier, config: TrainConfig) -> DINOv3Classif
     )
 
     # 3. Wrap BACKBONE only — classifier head is outside PEFT
-    # low_cpu_mem_usage=True reduces peak RAM during EVA init (~30-40% savings)
-    model.backbone = get_peft_model(model.backbone, adapter_config, low_cpu_mem_usage=True)
+    # PiSSA SVD needs float32 + no meta device (low_cpu_mem_usage creates meta tensors).
+    # Pattern from LLaMA-Factory / Unsloth / official PEFT docs (2026).
+    _pissa_variants = {"pissa", "pissa_niter_4", "pissa_niter_8", "pissa_niter_16", "pissa_niter_32"}
+    if init_weights in _pissa_variants:
+        _orig_dtype = next(model.backbone.parameters()).dtype
+        model.backbone = model.backbone.float()
+        model.backbone = get_peft_model(model.backbone, adapter_config, low_cpu_mem_usage=False)
+        model.backbone = model.backbone.to(_orig_dtype)
+    else:
+        # EVA, default, loftq — safe with low_cpu_mem_usage (reduces peak RAM ~30-40%)
+        model.backbone = get_peft_model(model.backbone, adapter_config, low_cpu_mem_usage=True)
 
     # 4. enable_input_require_grads AFTER get_peft_model (PEFT docs + issue #1142)
     # Calling before get_peft_model registers hook on wrong embedding layer
