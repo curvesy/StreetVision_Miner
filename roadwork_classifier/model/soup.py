@@ -53,7 +53,11 @@ def load_adapter_weights(checkpoint_dir: str | Path) -> dict[str, torch.Tensor]:
 
 
 def load_full_checkpoint(checkpoint_dir: str | Path) -> dict[str, torch.Tensor]:
-    """Load full model checkpoint, auto-detecting safetensors vs bin format.
+    """Load full model checkpoint, auto-detecting format.
+
+    Searches for (in order): model.safetensors, pytorch_model.bin, full_model.pt.
+    The last format is used by _save_full_model() in train/run.py for Stage 2
+    checkpoints and soup snapshots.
 
     Args:
         checkpoint_dir: Directory containing model weights
@@ -63,20 +67,20 @@ def load_full_checkpoint(checkpoint_dir: str | Path) -> dict[str, torch.Tensor]:
     """
     checkpoint_dir = Path(checkpoint_dir)
 
-    # Try safetensors first
-    st_path = checkpoint_dir / "model.safetensors"
-    bin_path = checkpoint_dir / "pytorch_model.bin"
+    # Try formats in order of preference
+    for fname in ["model.safetensors", "pytorch_model.bin", "full_model.pt"]:
+        path = checkpoint_dir / fname
+        if path.exists():
+            if fname.endswith(".safetensors"):
+                import safetensors.torch
+                return safetensors.torch.load_file(str(path), device="cpu")
+            else:
+                return torch.load(path, map_location="cpu", weights_only=True)
 
-    if st_path.exists():
-        import safetensors.torch
-        return safetensors.torch.load_file(str(st_path), device="cpu")
-    elif bin_path.exists():
-        return torch.load(str(bin_path), map_location="cpu", weights_only=True)
-    else:
-        raise FileNotFoundError(
-            f"No model weights found in {checkpoint_dir}. "
-            f"Looked for model.safetensors and pytorch_model.bin"
-        )
+    raise FileNotFoundError(
+        f"No model weights found in {checkpoint_dir}. "
+        f"Looked for model.safetensors, pytorch_model.bin, full_model.pt"
+    )
 
 
 def uniform_soup_full(

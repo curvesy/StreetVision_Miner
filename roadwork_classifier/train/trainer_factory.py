@@ -185,7 +185,7 @@ def build_trainer(
         logging_steps=50,
         save_total_limit=config.save_top_k,
         load_best_model_at_end=True,
-        metric_for_best_model="eval_auroc",  # threshold-independent, stable across epochs
+        metric_for_best_model="eval_mcc",  # MCC captures decision boundary quality for NATIX reward
         greater_is_better=True,
         # Reproducibility
         seed=config.seed,

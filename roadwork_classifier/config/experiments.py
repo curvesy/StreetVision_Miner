@@ -85,11 +85,12 @@ EXPERIMENTS["dinov3h_apex"] = replace(
     head_dropout=0.15,
     drop_path_rate=0.1,  # Stochastic depth (active in Stage 2)
     # --- Loss: Focal (MIDOG 2025 winner) ---
-    # Focal (a=0.25, g=2.0): penalizes hard FN examples 4-8x more than easy ones.
-    # MIDOG 2025 1st place used focal on DINOv3-H+. PolyLoss has high floor (~0.60-0.65)
-    # with label_smoothing, focal directly attacks the FN problem.
+    # Focal with alpha=0.75: dataset is ~80% positive (roadwork).
+    # alpha = weight on positive class. 0.75 UP-weights FN (missed roadwork),
+    # which is the catastrophic error for NATIX reward.
+    # MIDOG 2025 used alpha=0.25 because their data was 20% positive (opposite).
     loss_type="focal",
-    focal_alpha=0.25,  # MIDOG 2025 winner value
+    focal_alpha=0.75,  # UP-weight FN: positive(roadwork)=0.75, negative(clear)=0.25
     focal_gamma=2.0,  # Hard-example focus without collapse
     label_smoothing=0.0,  # Focal handles its own weighting, no smoothing needed
     # --- Stage 1: LoRA adapter training (80 epochs, PEFT is cheap) ---
@@ -165,6 +166,7 @@ EXPERIMENTS["dinov3h_apex_lr_5e5"] = replace(
     save_top_k=2,
     early_stopping=0,
     soup_strategy="none",
+    init_lora_weights="pissa_niter_16",  # 60s init, no data needed (EVA=7.5hrs)
 )
 
 EXPERIMENTS["dinov3h_apex_lr_1e4"] = replace(
@@ -176,6 +178,7 @@ EXPERIMENTS["dinov3h_apex_lr_1e4"] = replace(
     save_top_k=2,
     early_stopping=0,
     soup_strategy="none",
+    init_lora_weights="pissa_niter_16",
 )
 
 EXPERIMENTS["dinov3h_apex_lr_2e4"] = replace(
@@ -187,6 +190,7 @@ EXPERIMENTS["dinov3h_apex_lr_2e4"] = replace(
     save_top_k=2,
     early_stopping=0,
     soup_strategy="none",
+    init_lora_weights="pissa_niter_16",
 )
 
 # -----------------------------------------------------------------------------
@@ -206,6 +210,7 @@ EXPERIMENTS["dinov3h_apex_r16_lr_5e5"] = replace(
     save_top_k=2,
     early_stopping=0,
     soup_strategy="none",
+    init_lora_weights="pissa_niter_16",
 )
 
 EXPERIMENTS["dinov3h_apex_r16_lr_1e4"] = replace(
@@ -219,6 +224,7 @@ EXPERIMENTS["dinov3h_apex_r16_lr_1e4"] = replace(
     save_top_k=2,
     early_stopping=0,
     soup_strategy="none",
+    init_lora_weights="pissa_niter_16",
 )
 
 EXPERIMENTS["dinov3h_apex_r16_lr_2e4"] = replace(
@@ -232,6 +238,7 @@ EXPERIMENTS["dinov3h_apex_r16_lr_2e4"] = replace(
     save_top_k=2,
     early_stopping=0,
     soup_strategy="none",
+    init_lora_weights="pissa_niter_16",
 )
 
 # -----------------------------------------------------------------------------
@@ -262,7 +269,7 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     drop_path_rate=0.1,
     # --- Loss: Focal (consistent with dinov3h_apex) ---
     loss_type="focal",
-    focal_alpha=0.25,
+    focal_alpha=0.75,  # UP-weight FN: 80% positive dataset, same as dinov3h_apex
     focal_gamma=2.0,
     label_smoothing=0.0,
     # --- Stage 1: LoRA (80 epochs) ---
@@ -319,6 +326,7 @@ EXPERIMENTS["cradiov4h_apex_lr_5e5"] = replace(
     save_top_k=2,
     early_stopping=0,
     soup_strategy="none",
+    init_lora_weights="pissa_niter_16",
 )
 
 EXPERIMENTS["cradiov4h_apex_lr_1e4"] = replace(
@@ -330,6 +338,7 @@ EXPERIMENTS["cradiov4h_apex_lr_1e4"] = replace(
     save_top_k=2,
     early_stopping=0,
     soup_strategy="none",
+    init_lora_weights="pissa_niter_16",
 )
 
 EXPERIMENTS["cradiov4h_apex_lr_2e4"] = replace(
@@ -341,6 +350,7 @@ EXPERIMENTS["cradiov4h_apex_lr_2e4"] = replace(
     save_top_k=2,
     early_stopping=0,
     soup_strategy="none",
+    init_lora_weights="pissa_niter_16",
 )
 
 

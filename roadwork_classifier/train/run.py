@@ -170,6 +170,22 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
     if "test" in ds and len(ds["test"]) > 0:
         ds["test"] = ds["test"].with_transform(make_transform_fn(eval_tf, "test"))
 
+    # Strip non-tensor columns to prevent GPU transfer warnings and speed up loading.
+    # Keep "domain" in val_calib — needed for DomainAwareCalibrator.
+    _text_cols = ["description", "road_type", "travel_alteration", "source"]
+    for _split_name in ["train", "val_model"]:
+        _drop = [c for c in _text_cols if c in ds[_split_name].column_names]
+        if _drop:
+            ds[_split_name] = ds[_split_name].remove_columns(_drop)
+    # val_calib: strip text but keep "domain" for calibration
+    _drop_calib = [c for c in _text_cols if c in ds["val_calib"].column_names]
+    if _drop_calib:
+        ds["val_calib"] = ds["val_calib"].remove_columns(_drop_calib)
+    if "test" in ds and len(ds["test"]) > 0:
+        _drop_test = [c for c in _text_cols if c in ds["test"].column_names]
+        if _drop_test:
+            ds["test"] = ds["test"].remove_columns(_drop_test)
+
     # === Stage 0: Smoke Test (skip if already passed) ===
     smoke_sentinel = run_dir / "smoke_passed.json"
 
@@ -229,35 +245,31 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
             freeze_backbone(model)
         # else: full fine-tune — backbone stays unfrozen, all params train
 
-        # EVA LoRA: Data-driven SVD initialization
+        # EVA LoRA: Data-driven SVD initialization (fast 512-sample subset mode)
+        # Uses adapters.py wrapper — the correct, deduplicated implementation.
+        # 512 samples is enough for SVD convergence (EVA paper: ~256-512 samples).
+        # num_workers=4 + batch_size*4 → ~10-15 min instead of 7.5 hours.
         if config.adapter_method == "lora" and getattr(config, "init_lora_weights", None) == "eva":
             try:
-                from peft import initialize_lora_eva_weights
+                from ..model.adapters import initialize_lora_eva_weights as run_eva
+                import random
+                from torch.utils.data import Subset
 
-                print("Initializing EVA LoRA weights...")
+                print("Initializing EVA LoRA weights (fast 512-sample mode)...")
 
-                def vision_prepare_model_inputs_fn(model_input, peft_config):
-                    return None
-
-                def vision_prepare_layer_inputs_fn(layer_input, model_input, layer_name):
-                    x = layer_input[0]
-                    return x.reshape(-1, x.shape[-1])
+                eva_n = min(512, len(ds["train"]))
+                eva_idx = random.sample(range(len(ds["train"])), eva_n)
+                eva_subset = Subset(ds["train"], eva_idx)
 
                 eva_loader = DataLoader(
-                    ds["train"],
-                    batch_size=config.batch_size,
-                    shuffle=True,
-                    num_workers=0,
+                    eva_subset,
+                    batch_size=config.batch_size * 4,
+                    shuffle=False,
+                    num_workers=4,
+                    pin_memory=True,
                 )
 
-                # eva_config is already set in LoraConfig (adapters.py)
-                # initialize_lora_eva_weights only takes model + dataloader + prepare fns
-                initialize_lora_eva_weights(
-                    model.backbone,
-                    dataloader=eva_loader,
-                    prepare_model_inputs_fn=vision_prepare_model_inputs_fn,
-                    prepare_layer_inputs_fn=vision_prepare_layer_inputs_fn,
-                )
+                run_eva(model, eva_loader, config)
                 print("EVA initialization complete")
 
             except Exception as e:
@@ -304,6 +316,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
 
     # === Stage 2: Partial Unfreeze (optional) ===
     stage2_sentinel = run_dir / "stage2_complete.json"
+    stage2_soup_paths = []  # Collected by callback for post-Stage-2 soup
 
     if config.epochs_partial > 0 and config.unfreeze_last_n != 0 and not stage2_sentinel.exists():
         n_desc = "ALL" if config.unfreeze_last_n < 0 else f"last {config.unfreeze_last_n}"
@@ -325,6 +338,39 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
 
         trainer = build_trainer(model, partial_config, ds["train"], ds["val_model"], compute_metrics, stage="partial")
 
+        # Stage 2 soup: save full_model.pt at each eval, keep top-K by MCC
+        if config.soup_strategy != "none":
+            from transformers import TrainerCallback as _TrainerCallback
+            import shutil
+
+            class _Stage2SoupSaver(_TrainerCallback):
+                """Save full_model.pt at each eval for post-Stage-2 soup."""
+                def __init__(self, _model, soup_dir, keep_top_k=5):
+                    self._model = _model
+                    self.soup_dir = Path(soup_dir)
+                    self.soup_dir.mkdir(parents=True, exist_ok=True)
+                    self.keep_top_k = keep_top_k
+                    self.checkpoints = []  # list of (mcc, path)
+
+                def on_evaluate(self, args, state, control, metrics=None, **kwargs):
+                    mcc = (metrics or {}).get("eval_mcc", 0.0)
+                    ep = int(round(state.epoch))
+                    ckpt_path = self.soup_dir / f"epoch_{ep:03d}"
+                    _save_full_model(self._model, ckpt_path)
+                    self.checkpoints.append((mcc, ckpt_path))
+                    # Prune to top-K by MCC
+                    self.checkpoints.sort(key=lambda x: x[0], reverse=True)
+                    for _, old_path in self.checkpoints[self.keep_top_k:]:
+                        shutil.rmtree(old_path, ignore_errors=True)
+                    self.checkpoints = self.checkpoints[:self.keep_top_k]
+
+                @property
+                def saved_paths(self):
+                    return [p for _, p in self.checkpoints]
+
+            soup_saver = _Stage2SoupSaver(model, run_dir / "stage2_soup_ckpts", keep_top_k=config.save_top_k)
+            trainer.add_callback(soup_saver)
+
         resume_ckpt = _find_latest_checkpoint(partial_dir)
         if resume_ckpt:
             print(f"Resuming Stage 2 from {resume_ckpt}")
@@ -334,6 +380,17 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         # Guard: only merge if backbone is still a PEFT model (adapter_method="none" skips this)
         if hasattr(model.backbone, "merge_and_unload"):
             model.backbone = model.backbone.merge_and_unload()
+
+        # Stage 2 full-model soup (was silently skipped before this fix)
+        if config.soup_strategy != "none" and len(soup_saver.saved_paths) >= 2:
+            from ..model.soup import uniform_soup_full
+            stage2_soup_paths = soup_saver.saved_paths
+            print(f"\n=== Stage 2 Model Soup (uniform, {len(stage2_soup_paths)} checkpoints) ===")
+            try:
+                uniform_soup_full(model, stage2_soup_paths)
+            except Exception as e:
+                print(f"Stage 2 soup failed (continuing without): {e}")
+
         _save_full_model(model, run_dir / "stage2_partial")
 
         val_metrics = trainer.evaluate(eval_dataset=ds["val_model"])
@@ -350,7 +407,56 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         processor, model = build_model(config)
         _load_full_model(model, run_dir / "stage2_partial")
 
+    # === Model Soup (Stage 1 PEFT soup — only when Stage 2 was skipped) ===
+    ran_stage2 = config.epochs_partial > 0 and config.unfreeze_last_n != 0
+    if config.soup_strategy != "none" and not ran_stage2:
+        print(f"\n=== Model Soup ({config.soup_strategy}) ===")
+
+        # Find checkpoints that have our PEFT save format
+        ckpt_dirs = sorted(run_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[1]))
+        # Filter to only checkpoints with backbone_adapter/
+        ckpt_dirs = [str(p) for p in ckpt_dirs if (p / "backbone_adapter").exists()]
+
+        if len(ckpt_dirs) >= 2:
+            try:
+                if config.soup_strategy == "greedy":
+                    device = next(model.parameters()).device
+
+                    @torch.no_grad()
+                    def val_fn(m):
+                        m.eval()
+                        m.to(device)
+                        evaluator = Evaluator(m, processor, config)
+                        logits, labels, _ = evaluator.collect_logits(ds["val_calib"])
+                        probs = _softmax(logits)[:, 1]
+                        from sklearn.metrics import matthews_corrcoef
+
+                        best_mcc = 0.0
+                        for t in np.arange(0.3, 0.7, 0.01):
+                            preds = (probs > t).astype(int)
+                            mcc = matthews_corrcoef(labels, preds)
+                            if mcc > best_mcc:
+                                best_mcc = mcc
+                        return best_mcc
+
+                    included = greedy_soup_peft(model, ckpt_dirs, val_fn)
+                    print(f"Greedy soup: {len(included)}/{len(ckpt_dirs)} checkpoints")
+
+                else:  # uniform
+                    uniform_soup_peft(model, ckpt_dirs)
+                    print(f"Uniform soup: {len(ckpt_dirs)} checkpoints")
+
+                soup_dir = run_dir / "soup"
+                soup_dir.mkdir(exist_ok=True)
+                save_peft_model(model, str(soup_dir))
+
+            except Exception as e:
+                print(f"Model soup failed (continuing without): {e}")
+        else:
+            print(f"Not enough PEFT checkpoints for soup ({len(ckpt_dirs)} found)")
+
     # === Calibration (on val_calib, NOT val_model) ===
+    # IMPORTANT: Calibration runs AFTER soup so it fits on the final model's probabilities.
     calibrator = None
     if config.use_calibration:
         cal_method = getattr(config, "calibration_method", "domain_aware")
@@ -411,56 +517,6 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
             json.dump({"threshold": best_threshold}, f)
 
         print(f"Calibration complete. Best threshold: {best_threshold:.3f}")
-
-    # === Model Soup (only for Stage 1-only runs with PEFT checkpoints) ===
-    ran_stage2 = config.epochs_partial > 0 and config.unfreeze_last_n != 0
-    if config.soup_strategy != "none" and not ran_stage2:
-        print(f"\n=== Model Soup ({config.soup_strategy}) ===")
-
-        # Find checkpoints that have our PEFT save format
-        ckpt_dirs = sorted(run_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[1]))
-        # Filter to only checkpoints with backbone_adapter/
-        ckpt_dirs = [str(p) for p in ckpt_dirs if (p / "backbone_adapter").exists()]
-
-        if len(ckpt_dirs) >= 2:
-            try:
-                if config.soup_strategy == "greedy":
-                    device = next(model.parameters()).device
-
-                    @torch.no_grad()
-                    def val_fn(m):
-                        m.eval()
-                        m.to(device)
-                        evaluator = Evaluator(m, processor, config)
-                        logits, labels, _ = evaluator.collect_logits(ds["val_calib"])
-                        probs = _softmax(logits)[:, 1]
-                        from sklearn.metrics import matthews_corrcoef
-
-                        best_mcc = 0.0
-                        for t in np.arange(0.3, 0.7, 0.01):
-                            preds = (probs > t).astype(int)
-                            mcc = matthews_corrcoef(labels, preds)
-                            if mcc > best_mcc:
-                                best_mcc = mcc
-                        return best_mcc
-
-                    included = greedy_soup_peft(model, ckpt_dirs, val_fn)
-                    print(f"Greedy soup: {len(included)}/{len(ckpt_dirs)} checkpoints")
-
-                else:  # uniform
-                    uniform_soup_peft(model, ckpt_dirs)
-                    print(f"Uniform soup: {len(ckpt_dirs)} checkpoints")
-
-                soup_dir = run_dir / "soup"
-                soup_dir.mkdir(exist_ok=True)
-                save_peft_model(model, str(soup_dir))
-
-            except Exception as e:
-                print(f"Model soup failed (continuing without): {e}")
-        else:
-            print(f"Not enough PEFT checkpoints for soup ({len(ckpt_dirs)} found)")
-    elif ran_stage2:
-        print("\nSkipping model soup (not compatible with merged Stage 2 model)")
 
     # === Final Test Evaluation (uses Evaluator._eval_at for consistency) ===
     if "test" in ds and len(ds["test"]) > 0:

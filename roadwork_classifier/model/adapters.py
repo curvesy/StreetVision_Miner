@@ -147,7 +147,8 @@ def apply_adapter(model: DINOv3Classifier, config: TrainConfig) -> DINOv3Classif
     )
 
     # 3. Wrap BACKBONE only — classifier head is outside PEFT
-    model.backbone = get_peft_model(model.backbone, adapter_config)
+    # low_cpu_mem_usage=True reduces peak RAM during EVA init (~30-40% savings)
+    model.backbone = get_peft_model(model.backbone, adapter_config, low_cpu_mem_usage=True)
 
     # 4. enable_input_require_grads AFTER get_peft_model (PEFT docs + issue #1142)
     # Calling before get_peft_model registers hook on wrong embedding layer

@@ -181,7 +181,7 @@ SIGLIP2_SO400M: Final[TrainConfig] = TrainConfig(
     image_size=384,
     drop_path_rate=0.0,
     target_modules="auto",
-    pooling="cls",
+    pooling="map",  # SigLIP2 has NO CLS token — uses MAP head (pooler_output)
     run_name="_siglip2_base_preset_",
 )
 """SigLIP2-SO400M/16 preset - 2026 research-verified primary backbone.

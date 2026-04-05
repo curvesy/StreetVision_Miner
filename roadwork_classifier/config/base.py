@@ -172,12 +172,14 @@ class TrainConfig:
         },
     )
 
-    init_lora_weights: Union[bool, Literal["eva"]] = field(
+    init_lora_weights: Union[bool, Literal["eva", "pissa", "pissa_niter_16", "olora", "gaussian"]] = field(
         default=True,
         metadata={
             "doc": "LoRA weight initialization. True: Kaiming (default). "
-            "'eva': Data-driven SVD redistribution (requires extra setup).",
-            "examples": [True, False, "eva"],
+            "'eva': Data-driven SVD on activations (slow but best quality). "
+            "'pissa_niter_16': Fast SVD on weights (~60s, no data needed). "
+            "'olora': Orthogonal LoRA init. 'gaussian': Random Gaussian.",
+            "examples": [True, False, "eva", "pissa_niter_16"],
         },
     )
 
