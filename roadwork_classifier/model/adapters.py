@@ -111,8 +111,10 @@ def apply_adapter(model: DINOv3Classifier, config: TrainConfig) -> DINOv3Classif
     # 2. Build adapter config (LoRA or DoRA — DoRA is use_dora=True in LoraConfig)
     extra_kwargs = {}
 
-    # EVA initialization (data-driven SVD)
-    if getattr(config, "init_lora_weights", None) == "eva":
+    # LoRA weight initialization strategy
+    init_weights = getattr(config, "init_lora_weights", True)
+    if init_weights == "eva":
+        # EVA: data-driven SVD on activations (requires forward pass, slow but best)
         from peft import EvaConfig
 
         extra_kwargs["init_lora_weights"] = "eva"
@@ -122,6 +124,13 @@ def apply_adapter(model: DINOv3Classifier, config: TrainConfig) -> DINOv3Classif
             adjust_scaling_factors=True,  # Normalize gradient scale
             use_label_mask=False,  # REQUIRED for image classification
         )
+    elif isinstance(init_weights, str):
+        # PiSSA, OLoRA, Gaussian, etc. — pass directly to LoraConfig
+        # e.g. "pissa_niter_16": Fast SVD on weights (~60s, no data needed)
+        extra_kwargs["init_lora_weights"] = init_weights
+    elif init_weights is not True:
+        # False or other non-default values
+        extra_kwargs["init_lora_weights"] = init_weights
 
     # Per-layer rank/alpha patterns
     if getattr(config, "rank_pattern", None):
