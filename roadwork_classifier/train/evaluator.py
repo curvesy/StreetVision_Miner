@@ -11,6 +11,7 @@ Evaluation matrix:
 import json
 import numpy as np
 import torch
+from torch.utils.data import DataLoader
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
 from sklearn.metrics import (
@@ -71,48 +72,36 @@ class Evaluator:
         batch_size: int = 32,
     ) -> Tuple[np.ndarray, np.ndarray, List[str]]:
         """Collect all logits, labels, and domains from a dataset.
-        
+
         Args:
             dataset: HF dataset with pixel_values and labels
             batch_size: Batch size for inference
-            
+
         Returns:
             (logits, labels, domains) tuple
         """
         self.model.eval()
         device = next(self.model.parameters()).device
-        
+
         all_logits = []
         all_labels = []
         all_domains = []
-        
-        # Batch inference for efficiency
+
         for i in range(0, len(dataset), batch_size):
             batch = dataset[i:i + batch_size]
-            
-            # Stack pixel values
-            if "pixel_values" in batch:
-                pixel_values = torch.stack([
-                    torch.tensor(pv) if not isinstance(pv, torch.Tensor) else pv
-                    for pv in batch["pixel_values"]
-                ]).to(device)
-            else:
-                # Fallback: process raw images
-                raise ValueError("Dataset must have 'pixel_values' column")
-            
-            # Forward pass
+
+            pixel_values = torch.stack([
+                pv if isinstance(pv, torch.Tensor) else torch.as_tensor(np.asarray(pv))
+                for pv in batch["pixel_values"]
+            ]).to(device)
+
             outputs = self.model(pixel_values=pixel_values)
-            
-            # Extract logits
-            if isinstance(outputs, dict):
-                logits = outputs["logits"]
-            else:
-                logits = outputs.logits
-            
+            logits = outputs["logits"] if isinstance(outputs, dict) else outputs.logits
+
             all_logits.append(logits.cpu().numpy())
             all_labels.extend(batch["label"])
             all_domains.extend(batch.get("domain_type", ["unknown"] * len(batch["label"])))
-        
+
         return (
             np.concatenate(all_logits, axis=0),
             np.array(all_labels),
@@ -147,7 +136,7 @@ class Evaluator:
             batch = dataset[i:i + batch_size]
 
             pixel_values = torch.stack([
-                torch.tensor(pv) if not isinstance(pv, torch.Tensor) else pv
+                pv if isinstance(pv, torch.Tensor) else torch.as_tensor(np.asarray(pv))
                 for pv in batch["pixel_values"]
             ]).to(next(self.model.parameters()).device)
 
