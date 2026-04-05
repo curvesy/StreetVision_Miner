@@ -75,13 +75,13 @@ class EMACallback(TrainerCallback):
 
     @torch._dynamo.disable
     def on_evaluate(self, args, state, control, model=None, **kwargs):
-        """Swap EMA weights in for evaluation.
+        """Swap EMA weights in for checkpoint saving.
 
         HF Trainer calls on_evaluate AFTER the eval loop finishes but
-        BEFORE on_log. We swap EMA in here so that checkpoint saving
-        (which happens between on_evaluate and on_log) uses EMA weights.
-        on_log then restores training weights so the next epoch trains
-        from gradient-updated weights, not EMA.
+        BEFORE checkpoint saving and on_log. Eval metrics reflect training
+        weights; EMA weights are swapped in here so that the saved checkpoint
+        (and load_best_model_at_end) uses the smoother EMA weights.
+        on_log then restores training weights for the next epoch.
         """
         self._live_backup = {}
         for name, param in model.named_parameters():

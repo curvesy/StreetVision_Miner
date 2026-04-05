@@ -104,9 +104,9 @@ def build_trainer(
     compute_metrics_fn: Optional[Callable] = None,
     stage: str = "peft",
 ) -> Trainer:
-    """Build HF Trainer using v5 compute_loss_func hook.
+    """Build HF Trainer with loss in model.forward() (Transformers 5.x native).
 
-    No subclassing needed - uses native Trainer with callbacks and hooks.
+    Uses _RoadworkTrainer subclass for prediction_step fix, plus callbacks.
 
     Args:
         model: Model to train
@@ -236,7 +236,7 @@ def build_trainer(
     def preprocess_logits_for_metrics(logits, labels):
         if isinstance(logits, tuple):
             logits = logits[0]
-        return logits.detach().cpu()
+        return logits.detach().float().cpu()
 
     # LLRD optimizer — apply whenever use_llrd=True and backbone is unfrozen
     # (adapter_method="none" means full FT from epoch 1, needs LLRD too)

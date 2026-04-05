@@ -2,7 +2,7 @@
 Metrics computation with threshold sweep and per-slice analysis.
 
 2026 best practices:
-- Threshold sweep on MCC to find optimal deployment threshold (checkpoint selection uses eval_auroc in trainer_factory)
+- Threshold sweep on MCC to find optimal deployment threshold (checkpoint selection uses eval_mcc in trainer_factory)
 - MCC as primary metric (robust to class imbalance)
 - Per-slice metrics for domain analysis (real vs synthetic)
 - AUROC for ranking quality
@@ -47,10 +47,8 @@ def compute_metrics(eval_pred, threshold_sweep=True):
     else:
         probs = _softmax(logits)[:, 1]
 
-    # labels arrive as [N,1] from prediction_step reshape. squeeze to [N].
-    labels = np.asarray(labels).squeeze()
-    if labels.ndim == 0:
-        labels = labels.reshape(1)
+    # labels arrive as [N,1] from prediction_step reshape — flatten to [N].
+    labels = np.asarray(labels).reshape(-1)
 
     # Threshold sweep on MCC to find optimal deployment threshold.
     # Checkpoint selection uses eval_auroc (threshold-independent) in trainer_factory.

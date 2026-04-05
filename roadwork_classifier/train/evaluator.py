@@ -64,7 +64,7 @@ class Evaluator:
         self.calibrator = calibrator
         self.tta = tta
     
-    @torch.no_grad()
+    @torch.inference_mode()
     def collect_logits(
         self,
         dataset,
@@ -119,7 +119,7 @@ class Evaluator:
             all_domains,
         )
     
-    @torch.no_grad()
+    @torch.inference_mode()
     def collect_logits_tta(
         self,
         dataset,

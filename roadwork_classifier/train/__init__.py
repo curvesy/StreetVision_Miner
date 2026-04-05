@@ -4,7 +4,7 @@ Training loop and optimization module.
 Provides:
 - Metrics computation with threshold sweep
 - Domain-aware ensemble calibration (Venn-ABERS + Beta + Platt + ATS-CP)
-- HF Trainer factory with v5 compute_loss_func hook
+- HF Trainer factory with loss in model.forward() (Transformers 5.x native)
 - Full evaluation matrix (raw/calibrated × no-TTA/TTA)
 - Training orchestrator with smoke test, PEFT, partial unfreeze, soup
 """
