@@ -51,7 +51,7 @@ def compute_metrics(eval_pred, threshold_sweep=True):
     labels = np.asarray(labels).reshape(-1)
 
     # Threshold sweep on MCC to find optimal deployment threshold.
-    # Checkpoint selection uses eval_auroc (threshold-independent) in trainer_factory.
+    # Checkpoint selection uses eval_mcc (trainer_factory line 188).
     if threshold_sweep:
         best_threshold, best_mcc_sweep = 0.5, -1.0
         for t in np.arange(0.05, 0.95, 0.01):

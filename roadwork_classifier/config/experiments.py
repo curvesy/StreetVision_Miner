@@ -85,12 +85,12 @@ EXPERIMENTS["dinov3h_apex"] = replace(
     head_dropout=0.15,
     drop_path_rate=0.1,  # Stochastic depth (active in Stage 2)
     # --- Loss: Focal (MIDOG 2025 winner) ---
-    # Focal with alpha=0.75: dataset is ~80% positive (roadwork).
-    # alpha = weight on positive class. 0.75 UP-weights FN (missed roadwork),
-    # which is the catastrophic error for NATIX reward.
-    # MIDOG 2025 used alpha=0.25 because their data was 20% positive (opposite).
+    # alpha = weight on positive class (RetinaNet convention, losses.py line 148).
+    # Dataset is ~80% positive (roadwork). alpha=0.25 DOWN-weights the majority
+    # positive class and UP-weights the 20% minority negative class.
+    # gamma=2.0 already focuses on hard examples (which are the FN/FP).
     loss_type="focal",
-    focal_alpha=0.75,  # UP-weight FN: positive(roadwork)=0.75, negative(clear)=0.25
+    focal_alpha=0.25,  # DOWN-weight majority positive (80%), UP-weight minority negative (20%)
     focal_gamma=2.0,  # Hard-example focus without collapse
     label_smoothing=0.0,  # Focal handles its own weighting, no smoothing needed
     # --- Stage 1: LoRA adapter training (80 epochs, PEFT is cheap) ---
@@ -113,7 +113,7 @@ EXPERIMENTS["dinov3h_apex"] = replace(
     # --- Augmentation ---
     mixing_mode="cutmix",  # Soft label mixing (MediAug 2025: +2%)
     use_heavy_aug=True,  # MotionBlur, Shadow, CoarseDropout, Fog
-    crop_scale_min=0.60,  # Aggressive crop
+    crop_scale_min=0.72,  # Was 0.60 — dashcam cones/barriers are small, 40% crop loses them
     use_coarse_dropout=True,
     use_blur=True,
     # --- Anti-overfitting pipeline ---
@@ -167,6 +167,9 @@ EXPERIMENTS["dinov3h_apex_lr_5e5"] = replace(
     early_stopping=0,
     soup_strategy="none",
     init_lora_weights="pissa_niter_16",  # 60s init, no data needed (EVA=7.5hrs)
+    mixing_mode="none",       # No CutMix at 10 epochs — slows convergence
+    use_heavy_aug=False,      # No heavy aug at 10 epochs — same reason
+    crop_scale_min=0.75,      # Less aggressive crop for short grid runs
 )
 
 EXPERIMENTS["dinov3h_apex_lr_1e4"] = replace(
@@ -179,6 +182,9 @@ EXPERIMENTS["dinov3h_apex_lr_1e4"] = replace(
     early_stopping=0,
     soup_strategy="none",
     init_lora_weights="pissa_niter_16",
+    mixing_mode="none",
+    use_heavy_aug=False,
+    crop_scale_min=0.75,
 )
 
 EXPERIMENTS["dinov3h_apex_lr_2e4"] = replace(
@@ -191,6 +197,9 @@ EXPERIMENTS["dinov3h_apex_lr_2e4"] = replace(
     early_stopping=0,
     soup_strategy="none",
     init_lora_weights="pissa_niter_16",
+    mixing_mode="none",
+    use_heavy_aug=False,
+    crop_scale_min=0.75,
 )
 
 # -----------------------------------------------------------------------------
@@ -211,6 +220,9 @@ EXPERIMENTS["dinov3h_apex_r16_lr_5e5"] = replace(
     early_stopping=0,
     soup_strategy="none",
     init_lora_weights="pissa_niter_16",
+    mixing_mode="none",
+    use_heavy_aug=False,
+    crop_scale_min=0.75,
 )
 
 EXPERIMENTS["dinov3h_apex_r16_lr_1e4"] = replace(
@@ -225,6 +237,9 @@ EXPERIMENTS["dinov3h_apex_r16_lr_1e4"] = replace(
     early_stopping=0,
     soup_strategy="none",
     init_lora_weights="pissa_niter_16",
+    mixing_mode="none",
+    use_heavy_aug=False,
+    crop_scale_min=0.75,
 )
 
 EXPERIMENTS["dinov3h_apex_r16_lr_2e4"] = replace(
@@ -239,6 +254,9 @@ EXPERIMENTS["dinov3h_apex_r16_lr_2e4"] = replace(
     early_stopping=0,
     soup_strategy="none",
     init_lora_weights="pissa_niter_16",
+    mixing_mode="none",
+    use_heavy_aug=False,
+    crop_scale_min=0.75,
 )
 
 # -----------------------------------------------------------------------------
@@ -269,7 +287,7 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     drop_path_rate=0.1,
     # --- Loss: Focal (consistent with dinov3h_apex) ---
     loss_type="focal",
-    focal_alpha=0.75,  # UP-weight FN: 80% positive dataset, same as dinov3h_apex
+    focal_alpha=0.25,  # DOWN-weight majority positive (80%), UP-weight minority negative (20%)
     focal_gamma=2.0,
     label_smoothing=0.0,
     # --- Stage 1: LoRA (80 epochs) ---
@@ -290,7 +308,7 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     # --- Augmentation ---
     mixing_mode="cutmix",
     use_heavy_aug=True,
-    crop_scale_min=0.60,
+    crop_scale_min=0.72,  # Was 0.60 — dashcam cones/barriers are small, consistent with dinov3h_apex
     use_coarse_dropout=True,
     use_blur=True,
     # --- Pipeline ---
@@ -327,6 +345,9 @@ EXPERIMENTS["cradiov4h_apex_lr_5e5"] = replace(
     early_stopping=0,
     soup_strategy="none",
     init_lora_weights="pissa_niter_16",
+    mixing_mode="none",
+    use_heavy_aug=False,
+    crop_scale_min=0.75,
 )
 
 EXPERIMENTS["cradiov4h_apex_lr_1e4"] = replace(
@@ -339,6 +360,9 @@ EXPERIMENTS["cradiov4h_apex_lr_1e4"] = replace(
     early_stopping=0,
     soup_strategy="none",
     init_lora_weights="pissa_niter_16",
+    mixing_mode="none",
+    use_heavy_aug=False,
+    crop_scale_min=0.75,
 )
 
 EXPERIMENTS["cradiov4h_apex_lr_2e4"] = replace(
@@ -351,6 +375,9 @@ EXPERIMENTS["cradiov4h_apex_lr_2e4"] = replace(
     early_stopping=0,
     soup_strategy="none",
     init_lora_weights="pissa_niter_16",
+    mixing_mode="none",
+    use_heavy_aug=False,
+    crop_scale_min=0.75,
 )
 
 

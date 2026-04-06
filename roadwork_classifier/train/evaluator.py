@@ -266,24 +266,36 @@ class Evaluator:
             # Fit on current data
             if hasattr(self.calibrator, 'fit'):
                 try:
-                    self.calibrator.fit(probs, labels, domains, logits)
+                    # EnhancedCalibrator.fit(probs, labels, logits=) — no domains
+                    # DomainAwareCalibrator.fit(probs, labels, domains, logits=) — needs domains
+                    from .calibration.enhanced_calibrator import EnhancedCalibrator as _EC
+                    if isinstance(self.calibrator, _EC):
+                        self.calibrator.fit(probs, labels, logits=logits)
+                    else:
+                        self.calibrator.fit(probs, labels, domains, logits=logits)
                     
                     # Calibrated, no TTA
-                    cal_probs = self.calibrator.predict_proba(probs, domains, logits)[:, 1]
+                    if isinstance(self.calibrator, _EC):
+                        cal_probs = self.calibrator.predict_proba(probs, logits=logits)[:, 1]
+                    else:
+                        cal_probs = self.calibrator.predict_proba(probs, domains, logits=logits)[:, 1]
                     results["cal_no_tta"] = self._eval_at(
                         cal_probs, labels, domains, "cal_no_tta"
                     )
-                    
+
                     # Calibration comparison
                     policy, cal_metrics = select_best_calibration(probs, cal_probs, labels)
                     results["calibration_policy"] = policy
                     results["calibration_comparison"] = cal_metrics
-                    
+
                     # Calibrated, with TTA
                     if self.tta is not None:
-                        cal_probs_tta = self.calibrator.predict_proba(
-                            probs_tta, domains, logits_tta
-                        )[:, 1]
+                        if isinstance(self.calibrator, _EC):
+                            cal_probs_tta = self.calibrator.predict_proba(probs_tta, logits=logits_tta)[:, 1]
+                        else:
+                            cal_probs_tta = self.calibrator.predict_proba(
+                                probs_tta, domains, logits=logits_tta
+                            )[:, 1]
                         results["cal_tta"] = self._eval_at(
                             cal_probs_tta, labels, domains, "cal_tta"
                         )
