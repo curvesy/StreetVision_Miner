@@ -330,6 +330,8 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
             run_name=f"{config.run_name}_partial",
             torch_compile=False,  # compile crashes with unfrozen blocks + flash_attention
             mixing_mode="none",  # CutMix/MixUp destabilizes Stage 2 full FT (soft labels prevent sharp boundaries)
+            use_heavy_aug=False,  # Lighter aug for Stage 2 — cleaner backbone gradients with only 6 unfrozen blocks
+            crop_scale_min=0.75,  # Less aggressive crop during partial unfreeze
             lr_scheduler="cosine",  # Stage 2: cosine decay appropriate for longer unfrozen training
         )
 
