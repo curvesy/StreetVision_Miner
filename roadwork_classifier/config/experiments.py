@@ -98,14 +98,14 @@ EXPERIMENTS["dinov3h_apex"] = replace(
     lr_peft=1e-4,  # MIDOG 2025: 1e-4 for LoRA adapters
     batch_size=4,  # 518px ViT-H needs small batch
     grad_accum=8,  # effective batch = 32
-    warmup_ratio=0.10,  # MIDOG 2025: 10% warmup (was 5%)
+    warmup_ratio=0.05,  # MIDOG 2025: 5% warmup — 4 epochs ramp, not 8
     weight_decay=0.10,  # MIDOG 2025: 0.10 (was 0.05) — stronger regularization
     lr_scheduler="cosine",
     grad_clip=1.0,
     # --- Stage 2: Full FT after LoRA merge ---
     # With r64 all-linear + 80 PEFT epochs, adapters already encode domain shift.
     # Stage 2 polishes — needs corrected LLRD so deep blocks actually train.
-    epochs_partial=15,  # was 12 — slightly longer for LLRD to settle
+    epochs_partial=20,  # Cosine + LLRD needs room — deep blocks learn in epochs 5-15
     unfreeze_last_n=6,  # was -1 — fewer blocks, all actually learn
     lr_partial=2e-5,  # was 8e-6 — deep blocks get 2e-5*0.92^18=4.1e-6 (43x more)
     use_llrd=True,
@@ -295,12 +295,12 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     lr_peft=1e-4,
     batch_size=6,  # 432px fits slightly larger batch
     grad_accum=6,  # effective batch = 36
-    warmup_ratio=0.10,  # MIDOG 2025: 10%
+    warmup_ratio=0.05,  # MIDOG 2025: 5% warmup — 4 epochs ramp, not 8
     weight_decay=0.10,  # MIDOG 2025: 0.10
     lr_scheduler="cosine",
     grad_clip=1.0,
     # --- Stage 2: Full FT after merge (corrected LLRD) ---
-    epochs_partial=15,
+    epochs_partial=20,  # Cosine + LLRD needs room — deep blocks learn in epochs 5-15
     unfreeze_last_n=6,
     lr_partial=2e-5,
     use_llrd=True,
