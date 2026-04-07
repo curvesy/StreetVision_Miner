@@ -1,0 +1,65 @@
+{
+  "raw_no_tta": {
+    "name": "raw_no_tta",
+    "threshold": 0.30000000000000004,
+    "accuracy": 0.912,
+    "balanced_accuracy": 0.8218093207432227,
+    "mcc": 0.7041272497982469,
+    "precision": 0.9241706161137441,
+    "recall": 0.9701492537313433,
+    "f1": 0.9466019417475728,
+    "auroc": 0.9188750126916437,
+    "ece": 0.16405405759811403,
+    "brier": 0.11373057216405869,
+    "n_samples": 250,
+    "natix_accuracy": 0.856,
+    "natix_mcc": 0.6193463961239565,
+    "natix_f1": 0.9057591623036649,
+    "natix_reward_approx": 0.40141353627500964,
+    "slices": {
+      "real": {
+        "n": 250,
+        "accuracy": 0.912,
+        "balanced_accuracy": 0.8218093207432227,
+        "mcc": 0.7041272497982469,
+        "auroc": 0.9188750126916437,
+        "pos_rate": 0.804
+      }
+    }
+  },
+  "cal_no_tta": {
+    "name": "cal_no_tta",
+    "threshold": 0.37000000000000005,
+    "accuracy": 0.916,
+    "balanced_accuracy": 0.8242968829322774,
+    "mcc": 0.7171485257510737,
+    "precision": 0.9245283018867925,
+    "recall": 0.9751243781094527,
+    "f1": 0.9491525423728814,
+    "auroc": 0.9188750126916437,
+    "ece": 0.029288462235981264,
+    "brier": 0.07196096895030811,
+    "n_samples": 250,
+    "natix_accuracy": 0.912,
+    "natix_mcc": 0.7128697807414806,
+    "natix_f1": 0.9458128078817734,
+    "natix_reward_approx": 0.5362480158718568,
+    "slices": {
+      "real": {
+        "n": 250,
+        "accuracy": 0.916,
+        "balanced_accuracy": 0.8242968829322774,
+        "mcc": 0.7171485257510737,
+        "auroc": 0.9188750126916437,
+        "pos_rate": 0.804
+      }
+    }
+  },
+  "calibration_policy": "calibrated",
+  "calibration_comparison": {
+    "brier": 0.07196096895030811,
+    "ece": 0.029288462235981264,
+    "brier_raw": 0.11373057216405869,
+    "ece_raw": 0.16405405759811403
+  }
+}
