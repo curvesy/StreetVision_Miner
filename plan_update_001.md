@@ -1,9 +1,10 @@
 # PLAN UPDATE 001 — Roadwork Classifier 2026 Comprehensive Upgrade
 
-**Date**: 2026-04-08
+**Date**: 2026-04-08 (revised with improvement12.md corrections)
 **Current Best**: MCC 0.8218, Accuracy 94.25% (dinov3h_max, 224px)
 **Target**: MCC 0.95+, Accuracy 98-99%
-**Sources**: improvement9.md, improvement10.md, improvement11.md + independent verification against live codebase
+**Sources**: improvement9-12.md + independent verification against live codebase + PEFT source code audit
+**GPU**: Rented (A100/H100 class). NOT local laptop.
 
 ---
 
@@ -40,54 +41,101 @@ These are verified against actual code. Every line reference is from live files.
 
 **What to change in `cradiov4.py`**:
 
+The correct HF loading pattern (from improvement12.md, verified against RADIO source):
 ```python
 # In CRADIOv4Classifier.__init__():
 
-# OPTION 1: Load via HuggingFace (current approach) — need to check if
-# AutoModel.from_pretrained("nvidia/C-RADIOv4-H") exposes .adaptors dict.
-# If yes: use model.adaptors["siglip2"](summary, spatial).summary
-# If no: must load via torch.hub instead.
+# CORRECT: Pass adaptor_names via AutoConfig BEFORE loading
+from transformers import AutoConfig, AutoModel
 
-# OPTION 2: Load via torch.hub (guaranteed adaptor access):
-# self.backbone = torch.hub.load(
-#     'NVlabs/RADIO', 'radio_model',
-#     version='c-radiov4-h',
-#     adaptor_names=['siglip2', 'dino_v3'],
-# )
+cfg = AutoConfig.from_pretrained(HF_REPO, trust_remote_code=True)
+cfg.adaptor_names = ["siglip2", "dino_v3"]  # populate adaptors dict at load time
+self.backbone = AutoModel.from_pretrained(
+    HF_REPO,
+    trust_remote_code=True,
+    config=cfg,
+    torch_dtype=torch.bfloat16 if bf16 else torch.float32,
+)
 
-# ⚠️ MUST VERIFY which loading method exposes adaptors dict.
-# Run: model = AutoModel.from_pretrained("nvidia/C-RADIOv4-H", trust_remote_code=True)
-# Then: print(dir(model)) and print(hasattr(model, 'adaptors'))
-# The HF repo uses trust_remote_code=True which loads radio_model.py — so
-# it SHOULD have .adaptors if loaded with adaptor_names in config.
+# ⚠️ ADAPTOR KEY NAMES ARE DISPUTED across improvement docs:
+#   improvement10.md says: 'siglip2' and 'dino_v3'
+#   improvement11.md says: 'siglip2-g' and 'dino_v3'  
+#   improvement12.md says BOTH at different points (self-contradictory)
+#   RADIO README (per improvement12.md): 'siglip2-g' and 'dino_v3'
+#
+# MUST VERIFY at runtime before writing any code:
+# print(list(model.adaptors.keys()))  OR  print(list(model.model.adaptors.keys()))
 
-# In forward():
-summary, spatial = self.backbone(pixel_values)
-siglip2_feat = self.backbone.adaptors['siglip2'](summary, spatial).summary  # [B, 1152]
-dinov3_feat = self.backbone.adaptors['dino_v3'](summary, spatial).summary   # [B, 1280]
-pooled = torch.cat([siglip2_feat, dinov3_feat], dim=-1).float()  # [B, 2432]
+# In forward() — after verifying correct keys:
+output = self.backbone(pixel_values)
+# If output is dict (adaptor mode):
+siglip2_feat = output["KEY_TBD"].summary   # verify key name
+dinov3_feat = output["KEY_TBD"].summary    # verify key name
+pooled = torch.cat([siglip2_feat, dinov3_feat], dim=-1).float()
+# If output is still (summary, spatial) tuple, access adaptors separately:
+# summary, spatial = self.backbone(pixel_values)
+# siglip2_feat = self.backbone.adaptors["KEY_TBD"](summary, spatial).summary
+```
+
+**⚠️ AUTO-DETECT summary_dim — NEVER hardcode 2432 or 1152**:
+improvement12.md correctly notes that DINOv3 adaptor output may be 1536 (from DINOv3-7B teacher),
+not 1280. The plan originally hardcoded 2432 — this could crash at runtime.
+```python
+# In __init__(), after loading backbone:
+with torch.no_grad():
+    dummy = torch.zeros(1, 3, 224, 224)
+    out = self.backbone(dummy)
+    if self.use_dual_head:
+        d1 = out["siglip2_key"].summary.shape[-1]
+        d2 = out["dinov3_key"].summary.shape[-1]
+        summary_dim = d1 + d2
+    elif self.use_siglip2_head:
+        summary_dim = out["siglip2_key"].summary.shape[-1]
+    else:
+        # Fallback to blended summary
+        summary_dim = out[0].shape[-1] if isinstance(out, tuple) else out.shape[-1]
+print(f"C-RADIOv4 summary_dim: {summary_dim} (auto-detected)")
 ```
 
 **New config fields needed in `base.py`**:
 ```python
 use_dual_head: bool = False      # Use SigLIP2 + DINOv3 adaptor heads (C-RADIOv4 only)
-use_siglip2_head: bool = False   # Use SigLIP2 adaptor head only (1152-dim)
+use_siglip2_head: bool = False   # Use SigLIP2 adaptor head only
 ```
 
-**Verification required BEFORE implementing**:
+**Verification required BEFORE implementing** (Phase 1, Step 0):
 ```bash
 python -c "
-from transformers import AutoModel
-m = AutoModel.from_pretrained('nvidia/C-RADIOv4-H', trust_remote_code=True)
-print(hasattr(m, 'adaptors'))
-print(dir(m))
+from transformers import AutoConfig, AutoModel
+import torch
+
+# Method 1: HF with adaptor_names in config
+cfg = AutoConfig.from_pretrained('nvidia/C-RADIOv4-H', trust_remote_code=True)
+cfg.adaptor_names = ['siglip2', 'dino_v3']
+m = AutoModel.from_pretrained('nvidia/C-RADIOv4-H', trust_remote_code=True, config=cfg)
+print('Type:', type(m))
+print('Has adaptors:', hasattr(m, 'adaptors'))
+print('Has model.adaptors:', hasattr(m, 'model') and hasattr(m.model, 'adaptors'))
+# Try to get actual keys
+for path in [m, getattr(m, 'model', None)]:
+    if path and hasattr(path, 'adaptors'):
+        print('Adaptor keys:', list(path.adaptors.keys()))
+
+# Run dummy forward to check output format + shapes
+x = torch.randn(1, 3, 512, 512)
+out = m(x)
+print('Output type:', type(out))
+if isinstance(out, dict):
+    for k, v in out.items():
+        print(f'  {k}: summary shape = {v.summary.shape}')
+elif isinstance(out, tuple):
+    print(f'  summary shape: {out[0].shape}, spatial shape: {out[1].shape}')
 "
 ```
-If `adaptors` doesn't exist via HF AutoModel, we need to use `torch.hub.load()` instead and adjust the PEFT wrapping accordingly.
 
 **Expected gain**: +2-3% accuracy, +0.04-0.07 MCC
 **Confidence**: HIGH (documented API, multiple sources confirm)
-**Risk**: Adaptor API access depends on loading method — MUST verify first
+**Risk**: Adaptor key names + access path need runtime verification first
 
 ---
 
@@ -107,7 +155,7 @@ self.classifier = nn.Sequential(
 )
 ```
 
-**New code** (after A1, summary_dim will be 2432 for dual-head, 1152 for siglip2-only):
+**New code** (summary_dim is AUTO-DETECTED from A1, not hardcoded):
 ```python
 self.classifier = nn.Sequential(
     nn.LayerNorm(summary_dim),
@@ -125,8 +173,8 @@ self.classifier = nn.Sequential(
 
 **Also fix DINOv3 head?**: `dinov3.py:87-94` has the same mid-LN pattern with `head_dim→256→2`. For DINOv3-H with cls_mean pooling, head_dim=2560 (same bottleneck problem). Consider same fix but ONLY after validating dinov3h_apex with current head first — changing it invalidates the baseline.
 
-**Expected gain**: +0.5-1%
-**Confidence**: HIGH
+**Expected gain**: +0.1-0.3% (improvement12.md correctly notes that for binary classification, head architecture matters less than for multi-class — the original +0.5-1% estimate was overstated)
+**Confidence**: HIGH for correctness, MEDIUM for impact size
 
 ---
 
@@ -147,40 +195,56 @@ init_lora_weights="pissa_niter_16",  # was "eva"
 
 ---
 
-### A4. RSLoRA Scaling Fix at r=16 (+0.3-0.5%)
+### A4. RSLoRA Scaling Fix at r=16
 
 **Problem**: `cradiov4h_apex` has `use_rslora=True` with `lora_r=16, lora_alpha=32`.
-- Standard LoRA scaling: `alpha/r = 32/16 = 2.0`
-- RSLoRA scaling: `alpha/sqrt(r) = 32/4 = 8.0`
 
-Wait — RSLoRA actually gives LARGER scaling at r=16 with alpha=32. Let me recalculate...
-
-Actually, the PEFT RSLoRA implementation scales by `lora_alpha / sqrt(r)` instead of `lora_alpha / r`. So:
-- Standard: 32/16 = 2.0
-- RSLoRA: 32/sqrt(16) = 32/4 = 8.0
-
-So RSLoRA gives 4x LARGER effective contribution at r=16, not smaller. The improvement11.md claim that "RSLoRA gives 8× smaller" is **WRONG** — they confused the formula direction.
-
-**My recommendation**: RSLoRA was designed for high-rank (r>=64) where standard scaling `alpha/r` becomes too small. At r=16 with alpha=32, standard scaling gives 2.0 (fine), RSLoRA gives 8.0 (potentially too large). 
-
-**HOWEVER**: The RSLoRA paper (arXiv 2312.03732) says RSLoRA helps at ALL ranks by stabilizing gradients. Your DINOv3 apex uses RSLoRA with r=64 (where it's clearly beneficial). For C-RADIOv4 at r=16:
-
-**Two options**:
-1. Keep `use_rslora=True` but set `lora_alpha=16` (so RSLoRA scaling = 16/4 = 4.0, closer to standard)
-2. Set `use_rslora=False` with `lora_alpha=32` (standard scaling = 2.0)
-
-**Recommendation**: Test both in grid. Add one variant:
+**VERIFIED from PEFT 0.18.1 source code** (`peft/tuners/lora/layer.py:200`):
 ```python
-EXPERIMENTS["cradiov4h_apex_norslora_lr_1e4"] = replace(
+# RSLoRA:  self.scaling[adapter_name] = lora_alpha / math.sqrt(r)
+# Standard: self.scaling[adapter_name] = lora_alpha / r
+```
+
+Actual values for `r=16, alpha=32`:
+- **Standard LoRA**: `32/16 = 2.0`
+- **RSLoRA**: `32/sqrt(16) = 32/4 = 8.0` (4× larger)
+
+And for DINOv3 apex `r=64, alpha=128`:
+- **Standard LoRA**: `128/64 = 2.0`
+- **RSLoRA**: `128/sqrt(64) = 128/8 = 16.0` (8× larger)
+
+**The real issue** (from improvement12.md, correctly explained): RSLoRA at r=16 with alpha=32 gives scaling=8.0. Combined with `lr_peft=8e-5`, the effective LR on LoRA weight updates is `8e-5 × 8.0 = 6.4e-4`. This is very high for a 512px ViT-H fine-tune and may cause instability (grad_norm spikes in early epochs).
+
+RSLoRA was designed for high-rank (r>=64) where standard `alpha/r` becomes too small. At r=16, standard scaling already gives a healthy 2.0 — RSLoRA overcorrects to 8.0.
+
+**Recommendation**: Change the default apex config to disable RSLoRA at r=16, AND test alternatives in grid:
+
+```python
+# DEFAULT for cradiov4h_apex:
+use_rslora=False,
+lora_alpha=32,    # standard scaling = 32/16 = 2.0
+
+# Grid variant A: RSLoRA with reduced alpha to match ~2.0 scaling
+EXPERIMENTS["cradiov4h_apex_rslora_a8_lr_1e4"] = replace(
     EXPERIMENTS["cradiov4h_apex_lr_1e4"],
-    run_name="cradiov4h_apex_norslora_lr_1e4",
+    run_name="cradiov4h_apex_rslora_a8_lr_1e4",
+    use_rslora=True,
+    lora_alpha=8,   # RSLoRA scaling = 8/4 = 2.0 (matches standard)
+)
+
+# Grid variant B: No RSLoRA, conservative scaling=1.0
+EXPERIMENTS["cradiov4h_apex_norslora_a16_lr_1e4"] = replace(
+    EXPERIMENTS["cradiov4h_apex_lr_1e4"],
+    run_name="cradiov4h_apex_norslora_a16_lr_1e4",
     use_rslora=False,
-    lora_alpha=32,
+    lora_alpha=16,   # standard scaling = 16/16 = 1.0
 )
 ```
 
-**Expected gain**: Unknown — depends on interaction with LR. Grid will resolve.
-**Confidence**: MEDIUM (the improvement11.md analysis was wrong about the math)
+**⚠️ ALSO CHECK DINOv3 apex**: `dinov3h_apex` uses `r=64, alpha=128, use_rslora=True` → scaling=16.0. This is also very large. If DINOv3 grid runs show instability, same fix applies.
+
+**Expected gain**: Prevents instability, may improve convergence
+**Confidence**: HIGH (verified from PEFT source code)
 
 ---
 
@@ -219,7 +283,9 @@ aspect_preserve: bool = False
 image_width: Optional[int] = None  # If None, auto-calc from 16:9
 ```
 
-**⚠️ IMPORTANT CAVEAT**: This changes token count from 32×32=1024 to 56×32=1792 tokens. VRAM usage increases ~75%. May need to reduce batch_size from 4→2 and increase grad_accum from 8→16.
+**⚠️ VRAM IMPACT**: Token count increases from 32×32=1024 to 56×32=1792.
+With FlashAttention/SDPA (PyTorch 2.10+), attention is O(N) memory not O(N²) — so VRAM increase is ~75% for activations, not 3x as improvement12.md claims (their O(N²) analysis is outdated for FA2/SDPA).
+On rented A100 80GB: batch_size=4 likely still fits. On A100 40GB: reduce to batch_size=2, grad_accum=16.
 
 **Also affects**: Augmentation pipeline. The Albumentations transforms in `data/transforms.py` may need height/width awareness instead of square assumptions.
 
@@ -377,7 +443,8 @@ All new fields needed for the changes above:
 use_dual_head: bool = field(
     default=False,
     metadata={"doc": "Use SigLIP2 + DINOv3 dual adaptor heads (C-RADIOv4 only). "
-              "Gives 2432-dim features instead of 2560-dim blended summary."}
+              "Dim is auto-detected at init (likely ~2432-2688). "
+              "Requires adaptor_names in model config at load time."}
 )
 
 use_siglip2_head: bool = field(
@@ -424,8 +491,8 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     lora_alpha=32,
     lora_dropout=0.1,
     target_modules=["attn.qkv", "attn.proj", "mlp.fc1", "mlp.fc2"],
-    use_rslora=True,
-    init_lora_weights="pissa_niter_16",  # CHANGED: was "eva" — saves 7.5hrs, safer for fused QKV
+    use_rslora=False,                     # CHANGED: was True — RSLoRA gives 8.0 scaling at r=16, too large
+    init_lora_weights="pissa_niter_16",   # CHANGED: was "eva" — saves 7.5hrs, safer for fused QKV
     # --- Resolution + Adaptor ---
     image_size=512,
     gradient_checkpointing=True,
@@ -509,13 +576,22 @@ EXPERIMENTS["cradiov4h_apex_dora_lr_1e4"] = replace(
 )
 ```
 
-### E4. NEW: No-RSLoRA Grid Variant
+### E4. NEW: RSLoRA Scaling Variants
 ```python
-EXPERIMENTS["cradiov4h_apex_norslora_lr_1e4"] = replace(
+# Variant A: RSLoRA with reduced alpha to match ~2.0 scaling
+EXPERIMENTS["cradiov4h_apex_rslora_a8_lr_1e4"] = replace(
     EXPERIMENTS["cradiov4h_apex_lr_1e4"],
-    run_name="cradiov4h_apex_norslora_lr_1e4",
+    run_name="cradiov4h_apex_rslora_a8_lr_1e4",
+    use_rslora=True,
+    lora_alpha=8,   # RSLoRA: 8/sqrt(16) = 2.0
+)
+
+# Variant B: No RSLoRA, conservative scaling=1.0
+EXPERIMENTS["cradiov4h_apex_norslora_a16_lr_1e4"] = replace(
+    EXPERIMENTS["cradiov4h_apex_lr_1e4"],
+    run_name="cradiov4h_apex_norslora_a16_lr_1e4",
     use_rslora=False,
-    lora_alpha=32,
+    lora_alpha=16,   # standard: 16/16 = 1.0
 )
 ```
 
@@ -639,13 +715,17 @@ python -m roadwork_classifier.infer.ensemble \
 
 ### G2. 3-Model Ensemble: DINOv3 + C-RADIOv4 + SigLIP2
 ```bash
+# DO NOT hardcode weights — use optimization on val_calib split
 python -m roadwork_classifier.infer.ensemble \
     --models runs/dinov3h_apex/best runs/cradiov4h_apex/best runs/siglip2_apex/best \
-    --weights 0.4 0.35 0.25 \
+    --weights 0.33 0.33 0.33 \
     --test-dir clean_dataset \
     --calibrate \
-    --optimize-weights  # Grid search optimal weights on val_calib split
+    --optimize-weights  # Nelder-Mead or grid search on val_calib split
 ```
+Note: Initial weights 0.33/0.33/0.33 are just the starting point for optimization.
+The `--optimize-weights` flag should search for MCC-maximizing weights on val_calib.
+Never ship pre-specified weights — always optimize empirically.
 
 ### G3. Uniform Soup WITHIN Each Model
 Before ensembling, apply uniform soup to each model's top-8 checkpoints:
@@ -721,7 +801,7 @@ python -m roadwork_classifier.train.run soup --experiment siglip2_apex --strateg
 | Current best | dinov3h_max (224px) | 0.822 | 94.25% |
 | After Phase 3 | dinov3h_apex (518px, LoRA r64) | 0.87-0.90 | 96-97% |
 | After Phase 4 | cradiov4h_apex (dual head, 512px) | 0.84-0.88 | 95-97% |
-| After Phase 5 | siglip2_apex (384px, DoRA r4) | 0.82-0.86 | 94-96% |
+| After Phase 5 | siglip2_apex (384px, DoRA r4) | 0.78-0.84 | 92-95% (ensemble diversity value, not standalone champion) |
 | 2-model ensemble | DINOv3 + C-RADIOv4 | 0.91-0.94 | 97-98.5% |
 | 3-model ensemble | DINOv3 + C-RADIOv4 + SigLIP2 | 0.93-0.96 | 98-99% |
 | + Calibration | Final production model | **0.94-0.97** | **98-99%** |
@@ -760,11 +840,12 @@ On RTX 4090 24GB: Use `dinov3h_apex_384` fallback, ~5-6 days.
 
 ## THINGS THAT NEED VERIFICATION BEFORE CODING
 
-1. **C-RADIOv4 adaptor API**: Does `AutoModel.from_pretrained("nvidia/C-RADIOv4-H")` expose `.adaptors`?
-2. **Adaptor key names**: Is it `'siglip2'` or `'siglip_2'` or `'siglip2-g'`?
-3. **Dataset image dimensions**: Are they 16:9 dashcam or already cropped?
-4. **VRAM at 896×512**: Does batch_size=2 with grad_accum=16 fit in your GPU?
-5. **SigLIP2 LoRA targets**: Does `"auto"` resolve correctly for SiglipVisionModel?
+1. **C-RADIOv4 adaptor API**: Load with `AutoConfig.adaptor_names=["siglip2","dino_v3"]` + `AutoModel.from_pretrained()`. Check if `.adaptors` dict is populated. If not, try `torch.hub.load()`.
+2. **Adaptor key names**: Run `print(list(model.adaptors.keys()))`. Disputed across docs: `'siglip2'` vs `'siglip2-g'`, `'dino_v3'` vs `'dino_v2'`. MUST verify at runtime.
+3. **Adaptor output dims**: Run dummy forward, print `.summary.shape` for each adaptor. Don't assume 1152/1280 — may be different.
+4. **Adaptor access path**: Is it `model.adaptors[key]` or `model.model.adaptors[key]`? Depends on wrapping.
+5. **Dataset image dimensions**: Are they 16:9 dashcam or already cropped?
+6. **SigLIP2 LoRA targets**: Does `"auto"` resolve correctly for SiglipVisionModel?
 
 ---
 
@@ -772,10 +853,16 @@ On RTX 4090 24GB: Use `dinov3h_apex_384` fallback, ~5-6 days.
 
 | Agent Claim | My Verdict |
 |---|---|
-| "RSLoRA gives 8× smaller contribution at r=16" (improvement11.md) | **WRONG** — RSLoRA gives 4× LARGER scaling (alpha/sqrt(r) vs alpha/r). The math was backwards. |
+| "RSLoRA gives 8× smaller contribution at r=16" (improvement11.md) | **WRONG** — VERIFIED from PEFT source: RSLoRA = `alpha/sqrt(r)` = 8.0 (4× LARGER than standard 2.0). But improvement12.md is correct that this OVER-AMPLIFIES at r=16 → disable RSLoRA. |
 | "EVA will crash on C-RADIOv4" (improvement9.md) | **PARTIALLY WRONG** — EVA won't crash (shapes work), but rank decomposition is semantically misaligned for fused QKV. PiSSA is still better. |
-| "Use torch.hub.load for C-RADIOv4" (improvement10/11) | **MAYBE** — HF AutoModel with trust_remote_code loads the same radio_model.py. Need to verify if adaptors dict is exposed. Don't switch loading methods unless necessary. |
-| "Aspect-preserving resize is complex" (improvement9.md) | **WRONG** — It's ~10 lines in build_cradiov4(). But VRAM implications are real. |
+| "Use torch.hub.load for C-RADIOv4" (improvement10/11) | **FALLBACK** — Try HF AutoModel with `AutoConfig.adaptor_names` first (compatible with PEFT). Only switch to torch.hub if HF doesn't expose adaptors. |
+| "Adaptor keys are 'siglip2-g' and 'dino_v2'" (improvement12.md first section) | **SELF-CONTRADICTORY** — Same doc later says 'dino_v3'. Multiple docs disagree. MUST verify at runtime. |
+| "Head bottleneck fix gives +0.5-1%" (my original plan) | **OVERSTATED** — improvement12.md correctly notes for binary classification, head matters less. Realistic: +0.1-0.3%. |
+| "Dual-head dim = 2432 (1152+1280)" (my original plan) | **POSSIBLY WRONG** — DINOv3 adaptor may output 1536 from DINOv3-7B teacher. Auto-detect, never hardcode. |
+| "Aspect-preserve VRAM is 3x (O(N²))" (improvement12.md) | **WRONG** — With FlashAttention/SDPA, attention is O(N) memory. Real increase ~75% for activations. |
+| "Aspect-preserving resize is complex" (improvement9.md) | **WRONG** — It's ~10 lines in build_cradiov4(). |
 | "Add norm1/norm2 to LoRA" (improvement9.md) | **WRONG** — LayerNorm ≠ Linear. PEFT can't LoRA it. |
 | "SigLIP2-g-512 standalone" (improvement9.md) | **OVERKILL** — You already have SigLIP2-SO400M at 384px in your codebase. Use that. |
 | "No head LR separation" (improvement10/11) | **CORRECT** — Stage 1 PEFT uses single LR. Verified in trainer_factory.py. |
+| "SigLIP2 standalone = MCC 0.82-0.86" (my original plan) | **OVERSTATED** — Realistic for domain-specific task: MCC 0.78-0.84. Still valuable for ensemble diversity. |
+| "Ensemble weights 0.4/0.35/0.25" (my original plan) | **REMOVED** — Arbitrary. Use Nelder-Mead optimization on val_calib split. |
