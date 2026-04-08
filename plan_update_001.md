@@ -1,0 +1,781 @@
+# PLAN UPDATE 001 — Roadwork Classifier 2026 Comprehensive Upgrade
+
+**Date**: 2026-04-08
+**Current Best**: MCC 0.8218, Accuracy 94.25% (dinov3h_max, 224px)
+**Target**: MCC 0.95+, Accuracy 98-99%
+**Sources**: improvement9.md, improvement10.md, improvement11.md + independent verification against live codebase
+
+---
+
+## STATUS OF CODEBASE RIGHT NOW
+
+### What's already done (from last session, uncommitted):
+- `roadwork_classifier/__init__.py` — created (was missing)
+- `roadwork_classifier/pyproject.toml` — created inside package
+- `roadwork_classifier/requirements.txt` — updated with pinned deps
+- `roadwork_classifier/config/experiments.py` — dinov3h_apex, cradiov4h_apex + grids added
+- `roadwork_classifier/train/metrics.py` — natix_*_opt metrics added
+- `roadwork_classifier/model/soup.py` — uniform_soup_full, greedy_soup_full added
+- `roadwork_classifier/model/__init__.py` — fixed stale exports
+- `roadwork_classifier/infer/ensemble.py` — EnsembleClassifier created
+- `roadwork_classifier/infer/__init__.py` — ensemble export added
+- `PLAN.md` — execution guide created
+
+### What's NOT done yet (this plan):
+All the changes below.
+
+---
+
+## PART A — C-RADIOv4 FIXES (Highest Impact, Do First)
+
+These are verified against actual code. Every line reference is from live files.
+
+---
+
+### A1. SigLIP2 Adaptor Head — THE #1 CHANGE (+2-3% accuracy)
+
+**Problem**: `cradiov4.py:146` does `summary, _spatial = self.backbone(pixel_values)` → gets 2560-dim blended summary (SigLIP2 + DINOv3 + SAM3 mixed). For binary classification, this dilutes the text-aligned SigLIP2 signal with SAM3 segmentation noise.
+
+**Fix**: Use per-teacher adaptor heads from C-RADIOv4 API.
+
+**What to change in `cradiov4.py`**:
+
+```python
+# In CRADIOv4Classifier.__init__():
+
+# OPTION 1: Load via HuggingFace (current approach) — need to check if
+# AutoModel.from_pretrained("nvidia/C-RADIOv4-H") exposes .adaptors dict.
+# If yes: use model.adaptors["siglip2"](summary, spatial).summary
+# If no: must load via torch.hub instead.
+
+# OPTION 2: Load via torch.hub (guaranteed adaptor access):
+# self.backbone = torch.hub.load(
+#     'NVlabs/RADIO', 'radio_model',
+#     version='c-radiov4-h',
+#     adaptor_names=['siglip2', 'dino_v3'],
+# )
+
+# ⚠️ MUST VERIFY which loading method exposes adaptors dict.
+# Run: model = AutoModel.from_pretrained("nvidia/C-RADIOv4-H", trust_remote_code=True)
+# Then: print(dir(model)) and print(hasattr(model, 'adaptors'))
+# The HF repo uses trust_remote_code=True which loads radio_model.py — so
+# it SHOULD have .adaptors if loaded with adaptor_names in config.
+
+# In forward():
+summary, spatial = self.backbone(pixel_values)
+siglip2_feat = self.backbone.adaptors['siglip2'](summary, spatial).summary  # [B, 1152]
+dinov3_feat = self.backbone.adaptors['dino_v3'](summary, spatial).summary   # [B, 1280]
+pooled = torch.cat([siglip2_feat, dinov3_feat], dim=-1).float()  # [B, 2432]
+```
+
+**New config fields needed in `base.py`**:
+```python
+use_dual_head: bool = False      # Use SigLIP2 + DINOv3 adaptor heads (C-RADIOv4 only)
+use_siglip2_head: bool = False   # Use SigLIP2 adaptor head only (1152-dim)
+```
+
+**Verification required BEFORE implementing**:
+```bash
+python -c "
+from transformers import AutoModel
+m = AutoModel.from_pretrained('nvidia/C-RADIOv4-H', trust_remote_code=True)
+print(hasattr(m, 'adaptors'))
+print(dir(m))
+"
+```
+If `adaptors` doesn't exist via HF AutoModel, we need to use `torch.hub.load()` instead and adjust the PEFT wrapping accordingly.
+
+**Expected gain**: +2-3% accuracy, +0.04-0.07 MCC
+**Confidence**: HIGH (documented API, multiple sources confirm)
+**Risk**: Adaptor API access depends on loading method — MUST verify first
+
+---
+
+### A2. Classification Head Upgrade — 3-Stage Bottleneck (+0.5-1%)
+
+**Problem**: `cradiov4.py:96-103` compresses 2560→256 in ONE Linear (10x). Plus mid-MLP LayerNorm at line 100 is unnecessary.
+
+**Current code** (`cradiov4.py:96-103`):
+```python
+self.classifier = nn.Sequential(
+    nn.LayerNorm(summary_dim),     # 2560
+    nn.Linear(summary_dim, 256),   # 10x compression ← too aggressive
+    nn.GELU(),
+    nn.LayerNorm(256),             # ← unnecessary mid-MLP LN
+    nn.Dropout(p=head_dropout),
+    nn.Linear(256, num_labels),
+)
+```
+
+**New code** (after A1, summary_dim will be 2432 for dual-head, 1152 for siglip2-only):
+```python
+self.classifier = nn.Sequential(
+    nn.LayerNorm(summary_dim),
+    nn.Linear(summary_dim, 512),   # ~5x compression
+    nn.GELU(),
+    nn.Dropout(0.1),
+    nn.Linear(512, 128),           # 4x compression
+    nn.GELU(),
+    nn.Dropout(head_dropout),
+    nn.Linear(128, num_labels),
+)
+```
+
+**Why no mid-LayerNorm**: DINOv3 fine-tuning papers use LN only at input. Mid-MLP LN collapses activation distribution and slows convergence. Your SigLIP2 model (`siglip2.py:80-89`) already uses the correct pattern (no mid-LN).
+
+**Also fix DINOv3 head?**: `dinov3.py:87-94` has the same mid-LN pattern with `head_dim→256→2`. For DINOv3-H with cls_mean pooling, head_dim=2560 (same bottleneck problem). Consider same fix but ONLY after validating dinov3h_apex with current head first — changing it invalidates the baseline.
+
+**Expected gain**: +0.5-1%
+**Confidence**: HIGH
+
+---
+
+### A3. PiSSA Instead of EVA for C-RADIOv4 (Saves 7.5hrs + Safer)
+
+**Problem**: `experiments.py:283` has `init_lora_weights="eva"` for `cradiov4h_apex`. EVA requires full forward pass over training data (~7.5 GPU hours at 512px). For C-RADIOv4's fused `attn.qkv: Linear(1280, 3840)`, EVA's rank-16 SVD decomposes the input activation space without separating Q/K/V streams — semantically misaligned. PiSSA does weight-space SVD directly (60 seconds, no data dependency).
+
+**Fix in `experiments.py`**:
+```python
+# In EXPERIMENTS["cradiov4h_apex"]:
+init_lora_weights="pissa_niter_16",  # was "eva"
+```
+
+**Grid experiments already correct** — they use `pissa_niter_16`.
+
+**Expected gain**: Saves 7.5 GPU hours, slightly better init for fused QKV
+**Confidence**: HIGH (multiple sources + verified code path in adapters.py:261-262)
+
+---
+
+### A4. RSLoRA Scaling Fix at r=16 (+0.3-0.5%)
+
+**Problem**: `cradiov4h_apex` has `use_rslora=True` with `lora_r=16, lora_alpha=32`.
+- Standard LoRA scaling: `alpha/r = 32/16 = 2.0`
+- RSLoRA scaling: `alpha/sqrt(r) = 32/4 = 8.0`
+
+Wait — RSLoRA actually gives LARGER scaling at r=16 with alpha=32. Let me recalculate...
+
+Actually, the PEFT RSLoRA implementation scales by `lora_alpha / sqrt(r)` instead of `lora_alpha / r`. So:
+- Standard: 32/16 = 2.0
+- RSLoRA: 32/sqrt(16) = 32/4 = 8.0
+
+So RSLoRA gives 4x LARGER effective contribution at r=16, not smaller. The improvement11.md claim that "RSLoRA gives 8× smaller" is **WRONG** — they confused the formula direction.
+
+**My recommendation**: RSLoRA was designed for high-rank (r>=64) where standard scaling `alpha/r` becomes too small. At r=16 with alpha=32, standard scaling gives 2.0 (fine), RSLoRA gives 8.0 (potentially too large). 
+
+**HOWEVER**: The RSLoRA paper (arXiv 2312.03732) says RSLoRA helps at ALL ranks by stabilizing gradients. Your DINOv3 apex uses RSLoRA with r=64 (where it's clearly beneficial). For C-RADIOv4 at r=16:
+
+**Two options**:
+1. Keep `use_rslora=True` but set `lora_alpha=16` (so RSLoRA scaling = 16/4 = 4.0, closer to standard)
+2. Set `use_rslora=False` with `lora_alpha=32` (standard scaling = 2.0)
+
+**Recommendation**: Test both in grid. Add one variant:
+```python
+EXPERIMENTS["cradiov4h_apex_norslora_lr_1e4"] = replace(
+    EXPERIMENTS["cradiov4h_apex_lr_1e4"],
+    run_name="cradiov4h_apex_norslora_lr_1e4",
+    use_rslora=False,
+    lora_alpha=32,
+)
+```
+
+**Expected gain**: Unknown — depends on interaction with LR. Grid will resolve.
+**Confidence**: MEDIUM (the improvement11.md analysis was wrong about the math)
+
+---
+
+### A5. Aspect-Preserving Resize for Dashcam (+0.5-1.5%)
+
+**Problem**: `cradiov4.py:176-178` forces 512×512 center crop. Dashcam images are 16:9 — center crop loses left/right road shoulder context where roadwork cones/barriers typically appear.
+
+**Current code** (`cradiov4.py:176-178`):
+```python
+processor.do_resize = True
+processor.size = {"shortest_edge": config.image_size}
+processor.crop_size = {"height": config.image_size, "width": config.image_size}
+```
+
+**Fix**: C-RADIOv4 uses CPE (Conditional Positional Encoding), trained on non-square inputs.
+
+```python
+# In build_cradiov4():
+if getattr(config, 'aspect_preserve', False):
+    h = config.image_size  # 512
+    w = getattr(config, 'image_width', round(h * 16 / 9 / 16) * 16)  # 896
+    processor.do_resize = True
+    processor.do_center_crop = False
+    processor.size = {"height": h, "width": w}
+    processor.crop_size = {"height": h, "width": w}
+else:
+    # Original square crop (backward compatible)
+    processor.do_resize = True
+    processor.size = {"shortest_edge": config.image_size}
+    processor.crop_size = {"height": config.image_size, "width": config.image_size}
+```
+
+**New config fields in `base.py`**:
+```python
+aspect_preserve: bool = False
+image_width: Optional[int] = None  # If None, auto-calc from 16:9
+```
+
+**⚠️ IMPORTANT CAVEAT**: This changes token count from 32×32=1024 to 56×32=1792 tokens. VRAM usage increases ~75%. May need to reduce batch_size from 4→2 and increase grad_accum from 8→16.
+
+**Also affects**: Augmentation pipeline. The Albumentations transforms in `data/transforms.py` may need height/width awareness instead of square assumptions.
+
+**⚠️ VERIFY FIRST**: Check if your dataset actually contains dashcam 16:9 images or if they're already cropped/square. If mixed resolutions, this needs smarter handling.
+
+```bash
+# Check image dimensions in dataset:
+python -c "
+from PIL import Image; import os
+sizes = set()
+for f in os.listdir('clean_dataset/roadwork')[:50]:
+    img = Image.open(f'clean_dataset/roadwork/{f}')
+    sizes.add(img.size)
+print(sorted(sizes))
+"
+```
+
+**Expected gain**: +0.5-1.5% on dashcam-source images (IF images are actually 16:9)
+**Confidence**: MEDIUM-HIGH (real benefit, but depends on actual image dimensions)
+**Priority**: Do AFTER basic C-RADIOv4 runs work. It's an optimization, not a prerequisite.
+
+---
+
+### A6. PolyLoss Grid Variant (Free A/B Test)
+
+**Problem**: `cradiov4h_apex` uses `loss_type="focal"`. Your `losses.py:28-76` already has PolyLoss implemented. ICAART 2026 found PolyLoss > FocalLoss for ViT on balanced binary tasks. Your 80:20 split is mild imbalance — Focal's gamma=2.0 may be overkill.
+
+**Add to `experiments.py`**:
+```python
+EXPERIMENTS["cradiov4h_apex_poly_lr_1e4"] = replace(
+    EXPERIMENTS["cradiov4h_apex_lr_1e4"],
+    run_name="cradiov4h_apex_poly_lr_1e4",
+    loss_type="poly",
+    poly_epsilon=2.0,
+    label_smoothing=0.01,
+)
+```
+
+**Expected gain**: +0.5% maybe
+**Confidence**: MEDIUM
+**Cost**: 3 GPU hours (same as one grid run)
+
+---
+
+### A7. DoRA Grid Variant for C-RADIOv4 (+0.5-1%)
+
+**Problem**: DoRA separates weight magnitude from direction. C-RADIOv4's multi-teacher weights push in opposing directions (SigLIP2 vs DINOv3). DoRA's magnitude recalibration helps here. At r=16, DoRA overhead is ~8% (not 2x like at r=64).
+
+**Add to `experiments.py`**:
+```python
+EXPERIMENTS["cradiov4h_apex_dora_lr_1e4"] = replace(
+    EXPERIMENTS["cradiov4h_apex_lr_1e4"],
+    run_name="cradiov4h_apex_dora_lr_1e4",
+    adapter_method="dora",
+)
+```
+
+Your `adapters.py:153` already handles DoRA via `use_dora=(config.adapter_method == "dora")`.
+
+**Expected gain**: +0.5-1%
+**Confidence**: MEDIUM
+**Cost**: 3 GPU hours
+
+---
+
+### A8. Head LR Separation for C-RADIOv4 (+0.3-0.7%)
+
+**Problem**: Stage 1 PEFT uses single `lr_peft=8e-5` for both LoRA adapters AND the freshly initialized classification head. C-RADIOv4's summary features have lower magnitude (Angular Dispersion loss). The head needs higher LR.
+
+**Current optimizer creation** (`trainer_factory.py:266-278`):
+- LLRD case: head gets `base_lr` (full LR), layers get decayed LR ✅
+- Non-LLRD case (Stage 1 PEFT): `optimizers = (None, None)` → Trainer auto-creates single AdamW with uniform LR for ALL params ❌
+
+**Fix in `trainer_factory.py`**: For Stage 1 PEFT with C-RADIOv4, create param groups:
+```python
+# When config.backbone_type == "cradiov4" and Stage 1 (PEFT):
+head_lr_mult = getattr(config, 'lr_head_multiplier', 1.0)
+if head_lr_mult != 1.0:
+    lora_params = [p for n, p in model.named_parameters() 
+                   if p.requires_grad and 'lora_' in n]
+    head_params = [p for n, p in model.named_parameters() 
+                   if p.requires_grad and ('classifier' in n or 'head' in n)]
+    optimizer = AdamW([
+        {"params": lora_params, "lr": learning_rate},
+        {"params": head_params, "lr": learning_rate * head_lr_mult, "weight_decay": 0.0},
+    ], eps=config.adam_epsilon)
+    optimizers = (optimizer, None)
+```
+
+**New config field in `base.py`**:
+```python
+lr_head_multiplier: float = 1.0  # Head LR = lr_peft * this. 3.0 for C-RADIOv4.
+```
+
+**In `experiments.py` for `cradiov4h_apex`**:
+```python
+lr_head_multiplier=3.0,
+```
+
+**Note**: LLRD already handles this correctly (head gets full `base_lr`, layers get decayed LR). This fix is ONLY for Stage 1 PEFT where LLRD is not used.
+
+**Expected gain**: +0.3-0.7%
+**Confidence**: MEDIUM-HIGH (standard practice for multi-LR fine-tuning)
+
+---
+
+## PART B — DINOv3 CHANGES (Already Configured, Minor Tweaks)
+
+The `dinov3h_apex` experiment is already well-configured from last session. Only minor items:
+
+---
+
+### B1. DINOv3 Head — Consider Same 3-Stage Fix
+
+**Current** (`dinov3.py:87-94`): `head_dim → 256 → 2` with mid-LN.
+- With `cls_mean` pooling: `head_dim = 1280*2 = 2560 → 256 → 2` (10x compression, same problem as C-RADIOv4)
+- With `cls` pooling: `head_dim = 1280 → 256 → 2` (5x, acceptable)
+
+**Recommendation**: For `dinov3h_apex` which uses `pooling="cls_mean"`, the head_dim=2560→256 IS a bottleneck. Fix same way as A2.
+
+**⚠️ CAUTION**: Changing this invalidates comparison with previous `dinov3h_max` run. Run one experiment with old head first to confirm baseline, then one with new head to measure improvement.
+
+**Action**: Add a grid variant:
+```python
+EXPERIMENTS["dinov3h_apex_bighead"] = replace(
+    EXPERIMENTS["dinov3h_apex"],
+    run_name="dinov3h_apex_bighead",
+    # Needs code change in dinov3.py to use 3-stage head when head_dim > 1024
+)
+```
+
+---
+
+### B2. DINOv3 early_stopping=20 vs 12
+
+**Last session**: Changed from 20 to 12 based on dinov3h_max plateau analysis.
+**improvement10.md**: Suggests 20 because "Stage 2 deep blocks need 13-17 epochs to activate."
+
+**Current code** (`experiments.py:138`): `early_stopping=20`
+
+**My recommendation**: Keep 20. Stage 2 runs 20 epochs with LLRD. Deep blocks with `llrd_decay=0.92` at 6 blocks deep get `lr * 0.92^6 = 0.6x` of base LR — these take longer to converge. 12 is too aggressive for Stage 2. The early_stopping=12 was correct for Stage 1 PEFT (where it was observed in dinov3h_max), but Stage 2 is different.
+
+**No action needed** — current value of 20 is correct.
+
+---
+
+## PART C — NEW CONFIG FIELDS IN base.py
+
+All new fields needed for the changes above:
+
+```python
+# In TrainConfig dataclass (base.py):
+
+# C-RADIOv4 adaptor head control
+use_dual_head: bool = field(
+    default=False,
+    metadata={"doc": "Use SigLIP2 + DINOv3 dual adaptor heads (C-RADIOv4 only). "
+              "Gives 2432-dim features instead of 2560-dim blended summary."}
+)
+
+use_siglip2_head: bool = field(
+    default=False,
+    metadata={"doc": "Use SigLIP2 adaptor head only (1152-dim, C-RADIOv4 only). "
+              "Best for pure classification tasks. Mutually exclusive with use_dual_head."}
+)
+
+# Aspect-preserving resize
+aspect_preserve: bool = field(
+    default=False,
+    metadata={"doc": "Preserve aspect ratio in preprocessing. For dashcam 16:9, "
+              "uses image_width instead of square crop."}
+)
+
+image_width: Optional[int] = field(
+    default=None,
+    metadata={"doc": "Image width when aspect_preserve=True. None = auto-calc from 16:9. "
+              "Must be divisible by 16 (patch_size)."}
+)
+
+# Head LR separation
+lr_head_multiplier: float = field(
+    default=1.0,
+    metadata={"doc": "Head LR = lr_peft * this multiplier. Use 3.0 for C-RADIOv4 "
+              "(lower-magnitude summary features need faster head learning)."}
+)
+```
+
+---
+
+## PART D — UPDATED cradiov4h_apex EXPERIMENT CONFIG
+
+After all fixes, the full config becomes:
+
+```python
+EXPERIMENTS["cradiov4h_apex"] = replace(
+    CRADIOV4_H,
+    run_name="cradiov4h_apex",
+    local_data_dir="clean_dataset",
+    # --- PEFT: LoRA r=16 on RADIO-specific targets ---
+    adapter_method="lora",
+    lora_r=16,
+    lora_alpha=32,
+    lora_dropout=0.1,
+    target_modules=["attn.qkv", "attn.proj", "mlp.fc1", "mlp.fc2"],
+    use_rslora=True,
+    init_lora_weights="pissa_niter_16",  # CHANGED: was "eva" — saves 7.5hrs, safer for fused QKV
+    # --- Resolution + Adaptor ---
+    image_size=512,
+    gradient_checkpointing=True,
+    use_dual_head=True,                   # NEW: SigLIP2+DINOv3 dual head → 2432-dim
+    # aspect_preserve=True,               # NEW: enable AFTER verifying image dimensions
+    # image_width=896,                    # NEW: 16:9 aspect ratio, divisible by 16
+    # --- Head ---
+    pooling="cls",
+    head_dropout=0.15,
+    drop_path_rate=0.0,
+    lr_head_multiplier=3.0,               # NEW: head gets 3x LR
+    # --- Loss ---
+    loss_type="focal",
+    focal_alpha=0.25,
+    focal_gamma=2.0,
+    label_smoothing=0.0,
+    # --- Stage 1: LoRA ---
+    epochs_peft=60,
+    lr_peft=8e-5,
+    batch_size=4,
+    grad_accum=8,
+    warmup_ratio=0.05,
+    weight_decay=0.10,
+    lr_scheduler="cosine",
+    grad_clip=1.0,
+    # --- Stage 2: Partial unfreeze ---
+    epochs_partial=20,
+    unfreeze_last_n=5,
+    lr_partial=1.5e-5,
+    use_llrd=True,
+    llrd_decay=0.92,
+    # --- Augmentation ---
+    mixing_mode="cutmix",
+    use_heavy_aug=True,
+    crop_scale_min=0.72,
+    use_coarse_dropout=True,
+    use_blur=True,
+    # --- Pipeline ---
+    use_ema=True,
+    ema_decay=0.999,
+    soup_strategy="uniform",
+    save_top_k=8,
+    use_calibration=True,
+    calibration_method="enhanced",
+    tta_eval="none",
+    tta_infer="auto",
+    val_model_split=0.10,
+    val_calib_split=0.05,
+    test_split=0.10,
+    torch_compile=False,
+    bf16=True,
+    early_stopping=20,
+)
+```
+
+---
+
+## PART E — UPDATED GRID EXPERIMENTS
+
+### E1. C-RADIOv4 LR Grid (3 runs × ~3 GPU hrs each)
+Already exists: `cradiov4h_apex_lr_5e5`, `_lr_1e4`, `_lr_2e4`
+These use `pissa_niter_16` ✅
+
+### E2. NEW: PolyLoss Grid Variant
+```python
+EXPERIMENTS["cradiov4h_apex_poly_lr_1e4"] = replace(
+    EXPERIMENTS["cradiov4h_apex_lr_1e4"],
+    run_name="cradiov4h_apex_poly_lr_1e4",
+    loss_type="poly",
+    poly_epsilon=2.0,
+    label_smoothing=0.01,
+)
+```
+
+### E3. NEW: DoRA Grid Variant
+```python
+EXPERIMENTS["cradiov4h_apex_dora_lr_1e4"] = replace(
+    EXPERIMENTS["cradiov4h_apex_lr_1e4"],
+    run_name="cradiov4h_apex_dora_lr_1e4",
+    adapter_method="dora",
+)
+```
+
+### E4. NEW: No-RSLoRA Grid Variant
+```python
+EXPERIMENTS["cradiov4h_apex_norslora_lr_1e4"] = replace(
+    EXPERIMENTS["cradiov4h_apex_lr_1e4"],
+    run_name="cradiov4h_apex_norslora_lr_1e4",
+    use_rslora=False,
+    lora_alpha=32,
+)
+```
+
+### E5. NEW: r=32 Grid Variant (after best LR found)
+```python
+EXPERIMENTS["cradiov4h_apex_r32"] = replace(
+    EXPERIMENTS["cradiov4h_apex"],
+    run_name="cradiov4h_apex_r32",
+    lora_r=32,
+    lora_alpha=64,
+    epochs_peft=10,
+    epochs_partial=0,
+    save_top_k=2,
+    early_stopping=0,
+    soup_strategy="none",
+    init_lora_weights="pissa_niter_16",
+    mixing_mode="none",
+    use_heavy_aug=False,
+)
+```
+
+---
+
+## PART F — SigLIP2 STANDALONE (Already In Codebase!)
+
+Your codebase already has `siglip2.py` with `SigLIP2Classifier` and `GatedActivation`. The backbone preset `SIGLIP2_SO400M` exists in `backbones.py`. But there are **NO SigLIP2 experiments** in `experiments.py`.
+
+### F1. Add SigLIP2 Apex Experiment
+
+SigLIP2-SO400M is 412M params with 1152-dim features. Already has:
+- GatedActivation (Adelaide 2026) ✅
+- MAP head pooling (correct, no CLS) ✅
+- DoRA support ✅
+- 3-stage head (512→256→2) ✅
+
+```python
+EXPERIMENTS["siglip2_apex"] = replace(
+    SIGLIP2_SO400M,
+    run_name="siglip2_apex",
+    local_data_dir="clean_dataset",
+    adapter_method="dora",      # DoRA r=4 validated by Adelaide 2026
+    lora_r=4,
+    lora_alpha=8,
+    lora_dropout=0.05,
+    target_modules="auto",      # resolves to q_proj/v_proj for SigLIP2
+    use_rslora=False,
+    init_lora_weights="pissa_niter_16",
+    image_size=384,             # SigLIP2-SO400M native
+    gradient_checkpointing=True,
+    pooling="cls",              # = MAP head (pooler_output)
+    head_dropout=0.15,
+    loss_type="poly",           # PolyLoss better for SigLIP2 backbone
+    poly_epsilon=2.0,
+    label_smoothing=0.01,
+    epochs_peft=60,
+    lr_peft=5e-5,               # Lower than DINOv3 — SigLIP2 is more sensitive
+    batch_size=8,               # 384px is cheaper than 518px
+    grad_accum=4,               # effective batch = 32
+    warmup_ratio=0.05,
+    weight_decay=0.10,
+    lr_scheduler="cosine",
+    grad_clip=1.0,
+    epochs_partial=12,
+    unfreeze_last_n=4,          # 4 of 27 blocks
+    lr_partial=1e-5,
+    use_llrd=True,
+    llrd_decay=0.90,
+    mixing_mode="cutmix",
+    use_heavy_aug=True,
+    crop_scale_min=0.72,
+    use_ema=True,
+    ema_decay=0.999,
+    soup_strategy="uniform",
+    save_top_k=8,
+    use_calibration=True,
+    calibration_method="enhanced",
+    tta_eval="none",
+    tta_infer="auto",
+    val_model_split=0.10,
+    val_calib_split=0.05,
+    test_split=0.10,
+    torch_compile=False,
+    bf16=True,
+    early_stopping=20,
+)
+```
+
+### F2. SigLIP2 LR Grid
+```python
+for lr_val, lr_name in [(3e-5, "3e5"), (5e-5, "5e5"), (1e-4, "1e4")]:
+    EXPERIMENTS[f"siglip2_apex_lr_{lr_name}"] = replace(
+        EXPERIMENTS["siglip2_apex"],
+        run_name=f"siglip2_apex_lr_{lr_name}",
+        lr_peft=lr_val,
+        epochs_peft=10,
+        epochs_partial=0,
+        save_top_k=2,
+        early_stopping=0,
+        soup_strategy="none",
+        mixing_mode="none",
+        use_heavy_aug=False,
+    )
+```
+
+**Why SigLIP2 standalone matters**: For the final 3-model ensemble (DINOv3 + C-RADIOv4 + SigLIP2), each model makes different errors. SigLIP2 is text-aligned (semantic), DINOv3 is structural (spatial), C-RADIOv4 blends both. Three orthogonal error patterns → strongest ensemble.
+
+---
+
+## PART G — ENSEMBLE STRATEGY (Final Stage)
+
+After individual models are trained:
+
+### G1. 2-Model Ensemble: DINOv3 + C-RADIOv4
+```bash
+python -m roadwork_classifier.infer.ensemble \
+    --models runs/dinov3h_apex/best runs/cradiov4h_apex/best \
+    --weights 0.5 0.5 \
+    --test-dir clean_dataset \
+    --calibrate
+```
+
+### G2. 3-Model Ensemble: DINOv3 + C-RADIOv4 + SigLIP2
+```bash
+python -m roadwork_classifier.infer.ensemble \
+    --models runs/dinov3h_apex/best runs/cradiov4h_apex/best runs/siglip2_apex/best \
+    --weights 0.4 0.35 0.25 \
+    --test-dir clean_dataset \
+    --calibrate \
+    --optimize-weights  # Grid search optimal weights on val_calib split
+```
+
+### G3. Uniform Soup WITHIN Each Model
+Before ensembling, apply uniform soup to each model's top-8 checkpoints:
+```bash
+# Soup each model individually
+python -m roadwork_classifier.train.run soup --experiment dinov3h_apex --strategy uniform
+python -m roadwork_classifier.train.run soup --experiment cradiov4h_apex --strategy uniform
+python -m roadwork_classifier.train.run soup --experiment siglip2_apex --strategy uniform
+```
+
+---
+
+## PART H — WHAT TO SKIP (Claims That Are Wrong or Low-Value)
+
+| Suggestion | Verdict | Reason |
+|---|---|---|
+| Add `norm1`/`norm2` to LoRA targets | **WRONG** | LayerNorm is not nn.Linear. PEFT LoRA can't target it. Would crash or silently no-op. |
+| Sigmoid activation in head | **WRONG** | Sigmoid saturates gradients in MLP. GELU is correct. SigLIP2's contrastive loss ≠ head activation. |
+| `label_smoothing=0.1` | **WRONG** | NOBLE paper (2603.06492) warns CutMix + high smoothing = triple regularization. Keep 0.01. |
+| `ema_decay=0.9995` for C-RADIO | **MARGINAL** | Difference from 0.999 is negligible at batch 32. Not worth the complexity. |
+| FlashAttention-3 forced | **UNNECESSARY** | PyTorch 2.10+ auto-selects best attention backend via SDPA. Manual override can break on non-H100. |
+| Molmo/Qwen VL as encoder | **WRONG** | VLM encoders, not standalone classifiers. Weaker than SigLIP2-g at classification. |
+| Temperature scaling | **ALREADY DONE** | Your `calibration_method="enhanced"` already includes temperature scaling + more. |
+
+---
+
+## EXECUTION ORDER
+
+### Phase 1: Verification (30 min, no GPU)
+1. Verify C-RADIOv4 adaptor API access (`hasattr(model, 'adaptors')`)
+2. Check dataset image dimensions (are they 16:9 dashcam or already square?)
+3. Verify adaptor key names (`'siglip2'` vs `'siglip_2'` vs other)
+
+### Phase 2: Code Changes (2-3 hours)
+1. Add new fields to `base.py` (Part C)
+2. Update `cradiov4.py` — adaptor head + 3-stage classifier (A1 + A2)
+3. Update `build_cradiov4()` — aspect-preserve option (A5)
+4. Update `trainer_factory.py` — head LR separation (A8)
+5. Update `experiments.py` — fix cradiov4h_apex + add grid variants (A3 + Part E)
+6. Add SigLIP2 experiments (Part F)
+7. Smoke test: `python -m roadwork_classifier.train.run train --experiment dinov3_minimal`
+
+### Phase 3: DINOv3 Training (~21 GPU hrs)
+1. Run LR grid: `dinov3h_apex_lr_5e5`, `_lr_1e4`, `_lr_2e4` (~3 hrs each)
+2. Pick best LR → update `dinov3h_apex`
+3. Run full `dinov3h_apex` (Stage 1: 80 epochs + Stage 2: 20 epochs, ~18 hrs)
+4. Apply uniform soup to top-8 checkpoints
+
+### Phase 4: C-RADIOv4 Training (~24 GPU hrs)
+1. Run LR grid: `cradiov4h_apex_lr_5e5/1e4/2e4` + poly + dora variants (~3 hrs each)
+2. Pick best LR + loss + adapter → update `cradiov4h_apex`
+3. Run full `cradiov4h_apex` (~16 hrs)
+4. Apply uniform soup
+
+### Phase 5: SigLIP2 Training (~18 GPU hrs)
+1. Run LR grid: `siglip2_apex_lr_3e5/5e5/1e4` (~2 hrs each)
+2. Pick best LR → run full `siglip2_apex` (~12 hrs)
+3. Apply uniform soup
+
+### Phase 6: Ensemble + Calibration (~1 hr)
+1. 2-model ensemble (DINOv3 + C-RADIOv4)
+2. 3-model ensemble (DINOv3 + C-RADIOv4 + SigLIP2)
+3. Optimize ensemble weights on val_calib split
+4. Apply enhanced calibration (Venn-ABERS + Beta + Platt + ATS-CP)
+5. Report final MCC/Accuracy/AUROC on held-out test split
+
+---
+
+## EXPECTED PERFORMANCE TRAJECTORY
+
+| Stage | Model | Expected MCC | Expected Accuracy |
+|---|---|---|---|
+| Current best | dinov3h_max (224px) | 0.822 | 94.25% |
+| After Phase 3 | dinov3h_apex (518px, LoRA r64) | 0.87-0.90 | 96-97% |
+| After Phase 4 | cradiov4h_apex (dual head, 512px) | 0.84-0.88 | 95-97% |
+| After Phase 5 | siglip2_apex (384px, DoRA r4) | 0.82-0.86 | 94-96% |
+| 2-model ensemble | DINOv3 + C-RADIOv4 | 0.91-0.94 | 97-98.5% |
+| 3-model ensemble | DINOv3 + C-RADIOv4 + SigLIP2 | 0.93-0.96 | 98-99% |
+| + Calibration | Final production model | **0.94-0.97** | **98-99%** |
+
+---
+
+## TOTAL GPU TIME ESTIMATE
+
+| Phase | Hours |
+|---|---|
+| DINOv3 LR grid | 9 |
+| DINOv3 full apex | 18 |
+| C-RADIOv4 LR grid (6 variants) | 18 |
+| C-RADIOv4 full apex | 16 |
+| SigLIP2 LR grid | 6 |
+| SigLIP2 full apex | 12 |
+| Ensemble + calibration | 1 |
+| **Total** | **~80 GPU hrs** |
+
+On A100 80GB: ~3-4 days sequential, ~2 days with parallel grid runs.
+On RTX 4090 24GB: Use `dinov3h_apex_384` fallback, ~5-6 days.
+
+---
+
+## FILES TO MODIFY
+
+| File | Changes |
+|---|---|
+| `config/base.py` | Add 5 new fields: use_dual_head, use_siglip2_head, aspect_preserve, image_width, lr_head_multiplier |
+| `model/cradiov4.py` | Adaptor head loading, 3-stage classifier, aspect-preserve in build_cradiov4() |
+| `model/dinov3.py` | Optional 3-stage classifier for cls_mean (after baseline validated) |
+| `config/experiments.py` | Fix cradiov4h_apex + add 5 new grid variants + SigLIP2 experiments |
+| `train/trainer_factory.py` | Head LR separation for non-LLRD Stage 1 |
+
+---
+
+## THINGS THAT NEED VERIFICATION BEFORE CODING
+
+1. **C-RADIOv4 adaptor API**: Does `AutoModel.from_pretrained("nvidia/C-RADIOv4-H")` expose `.adaptors`?
+2. **Adaptor key names**: Is it `'siglip2'` or `'siglip_2'` or `'siglip2-g'`?
+3. **Dataset image dimensions**: Are they 16:9 dashcam or already cropped?
+4. **VRAM at 896×512**: Does batch_size=2 with grad_accum=16 fit in your GPU?
+5. **SigLIP2 LoRA targets**: Does `"auto"` resolve correctly for SiglipVisionModel?
+
+---
+
+## WHAT'S DIFFERENT FROM WHAT THE OTHER AGENTS SAID
+
+| Agent Claim | My Verdict |
+|---|---|
+| "RSLoRA gives 8× smaller contribution at r=16" (improvement11.md) | **WRONG** — RSLoRA gives 4× LARGER scaling (alpha/sqrt(r) vs alpha/r). The math was backwards. |
+| "EVA will crash on C-RADIOv4" (improvement9.md) | **PARTIALLY WRONG** — EVA won't crash (shapes work), but rank decomposition is semantically misaligned for fused QKV. PiSSA is still better. |
+| "Use torch.hub.load for C-RADIOv4" (improvement10/11) | **MAYBE** — HF AutoModel with trust_remote_code loads the same radio_model.py. Need to verify if adaptors dict is exposed. Don't switch loading methods unless necessary. |
+| "Aspect-preserving resize is complex" (improvement9.md) | **WRONG** — It's ~10 lines in build_cradiov4(). But VRAM implications are real. |
+| "Add norm1/norm2 to LoRA" (improvement9.md) | **WRONG** — LayerNorm ≠ Linear. PEFT can't LoRA it. |
+| "SigLIP2-g-512 standalone" (improvement9.md) | **OVERKILL** — You already have SigLIP2-SO400M at 384px in your codebase. Use that. |
+| "No head LR separation" (improvement10/11) | **CORRECT** — Stage 1 PEFT uses single LR. Verified in trainer_factory.py. |
