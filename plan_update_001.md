@@ -727,13 +727,27 @@ Note: Initial weights 0.33/0.33/0.33 are just the starting point for optimizatio
 The `--optimize-weights` flag should search for MCC-maximizing weights on val_calib.
 Never ship pre-specified weights — always optimize empirically.
 
-### G3. Uniform Soup WITHIN Each Model
-Before ensembling, apply uniform soup to each model's top-8 checkpoints:
+### G3. Soup Strategy (Two Levels)
+
+**Level 1: Uniform soup WITHIN each run** — average top-8 checkpoints from a single training run.
+Same hyperparams, different epochs → uniform is correct (Model Soup paper, ICML 2022).
 ```bash
-# Soup each model individually
 python -m roadwork_classifier.train.run soup --experiment dinov3h_apex --strategy uniform
 python -m roadwork_classifier.train.run soup --experiment cradiov4h_apex --strategy uniform
 python -m roadwork_classifier.train.run soup --experiment siglip2_apex --strategy uniform
+```
+
+**Level 2: Greedy soup ACROSS grid variants** — iteratively merge the best checkpoint from each
+LR/loss/adapter grid run, keeping only if val MCC improves. Different hyperparams → checkpoints
+have variable quality → greedy outperforms uniform here.
+```bash
+# After all C-RADIOv4 grid runs complete:
+python -m roadwork_classifier.train.run soup \
+    --experiments cradiov4h_apex_lr_5e5 cradiov4h_apex_lr_1e4 cradiov4h_apex_lr_2e4 \
+                  cradiov4h_apex_poly_lr_1e4 cradiov4h_apex_dora_lr_1e4 \
+    --strategy greedy \
+    --val-split val_model
+# Expected: +0.5-0.7% over single best grid run
 ```
 
 ---
@@ -841,7 +855,7 @@ On RTX 4090 24GB: Use `dinov3h_apex_384` fallback, ~5-6 days.
 ## THINGS THAT NEED VERIFICATION BEFORE CODING
 
 1. **C-RADIOv4 adaptor API**: Load with `AutoConfig.adaptor_names=["siglip2","dino_v3"]` + `AutoModel.from_pretrained()`. Check if `.adaptors` dict is populated. If not, try `torch.hub.load()`.
-2. **Adaptor key names**: Run `print(list(model.adaptors.keys()))`. Disputed across docs: `'siglip2'` vs `'siglip2-g'`, `'dino_v3'` vs `'dino_v2'`. MUST verify at runtime.
+2. **Adaptor key names**: LIKELY RESOLVED — RADIO README + GitHub issue #163 confirm keys are `"siglip2"` and `"dino_v3"` for C-RADIOv4 (NOT `"siglip2-g"` which was C-RADIOv3). Still run `print(list(model.adaptors.keys()))` to confirm.
 3. **Adaptor output dims**: Run dummy forward, print `.summary.shape` for each adaptor. Don't assume 1152/1280 — may be different.
 4. **Adaptor access path**: Is it `model.adaptors[key]` or `model.model.adaptors[key]`? Depends on wrapping.
 5. **Dataset image dimensions**: Are they 16:9 dashcam or already cropped?
