@@ -124,31 +124,28 @@ VRAM Requirements:
 CRADIOV4_H: Final[TrainConfig] = TrainConfig(
     model_name="nvidia/C-RADIOv4-H",
     backbone_type="cradiov4",
-    image_size=432,  # Verify against actual model card
+    image_size=512,  # Official default: preprocessor_config.json crop_size=512
     drop_path_rate=0.0,  # C-RADIO uses different regularization
     adapter_method="none",  # C-RADIO baseline uses full FT
-    pooling="cls",
+    pooling="cls",  # RADIO summary = pre-pooled global token, no extra pooling needed
     run_name="cradiov4_h_preset",
 )
-"""C-RADIOv4-H preset - Baseline comparison.
+"""C-RADIOv4-H preset — Multi-teacher distilled backbone (NVIDIA Jan 2026).
 
 Characteristics:
-    - 653M parameters
-    - Dual-head architecture (contrastive + supervised)
-    - Trained on massive multi-modal dataset
-    - Strong performance on road scenes
+    - 653M parameters, ViT-H/16, 32 transformer blocks
+    - Distilled from DINOv3-7B + SigLIP2-g + SAM3
+    - Summary dim: 2560 (2 teachers × 1280), NOT 1280
+    - Input: [0,1] range — NO ImageNet normalization (model normalizes internally)
+    - LoRA targets: attn.qkv (fused), attn.proj, mlp.fc1, mlp.fc2
+    - Resolution: 512px official default (divisible by 16)
 
 Best for:
-    - Baseline comparison (97% accuracy target)
-    - Full fine-tuning experiments
-    - Validating new approaches
-
-Note:
-    This preset uses adapter_method="none" for full fine-tuning
-    to match the original C-RADIOv4 training. For PEFT comparison,
-    override with adapter_method="lora".
+    - Ensemble with DINOv3 (orthogonal errors)
+    - Roadwork detection (SigLIP2 teacher gives text-aligned semantics)
 
 VRAM Requirements:
+    - Training (LoRA r=16): ~24-32GB at 512px
     - Training (Full FT): ~40-48GB
     - Inference: ~8-12GB
 """
@@ -156,7 +153,7 @@ VRAM Requirements:
 CRADIOV4_L: Final[TrainConfig] = TrainConfig(
     model_name="nvidia/C-RADIOv4-L",
     backbone_type="cradiov4",
-    image_size=432,
+    image_size=512,  # Official default
     drop_path_rate=0.0,
     adapter_method="none",
     pooling="cls",

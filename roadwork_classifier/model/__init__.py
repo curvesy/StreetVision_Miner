@@ -21,7 +21,7 @@ Example:
 from .registry import build_model
 from .dinov3 import DINOv3Classifier, build_dinov3, freeze_backbone, unfreeze_backbone, unfreeze_last_n_blocks
 from .siglip2 import SigLIP2Classifier, build_siglip2
-from .cradiov4 import CRADIOv4Wrapper
+from .cradiov4 import CRADIOv4Classifier, build_cradiov4
 from .adapters import apply_adapter, save_peft_model, load_peft_model
 from .losses import FocalLoss, build_loss, make_compute_loss_func
 from .ema import EMACallback
@@ -47,7 +47,8 @@ __all__ = [
     "SigLIP2Classifier",
     "build_siglip2",
     # C-RADIOv4
-    "CRADIOv4Wrapper",
+    "CRADIOv4Classifier",
+    "build_cradiov4",
     # Adapters
     "apply_adapter",
     "save_peft_model",

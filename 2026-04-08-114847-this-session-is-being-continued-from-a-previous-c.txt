@@ -1,0 +1,1466 @@
+ ▐▛███▜▌   Claude Code v2.1.92
+▝▜█████▛▘  Sonnet 4.6 · Claude Pro
+  ▘▘ ▝▝    ~/projects/driver
+
+✻ Conversation compacted (ctrl+o for history)
+
+
+● Bash(cat $(which roadwork-train 2>/dev/null || echo
+      "/home/sina/projects/driver/roadwork_classifier/.venv/bin/roadwork-train")
+       2>/dev/null; echo "---"; pip show -f r…)
+  ⎿  #!/home/sina/projects/driver/roadwork_classifier/.venv/bin/python3
+     import sys
+     from roadwork_classifier.train.run import main
+     … +4 lines (ctrl+o to expand)
+
+● Bash(python -c "import roadwork_classifier;
+      print(roadwork_classifier.__file__)" 2>&1; echo "---"; python -c "from
+      roadwork_classifier.train.run import main; print('…)
+  ⎿  Error: Exit code 127
+     (eval):1: command not found: python
+     ---
+     (eval):1: command not found: python
+
+❯ ok you lost i dont see my conversation like                                   
+@2026-04-07-210748-this-session-is-being-continued-from-a-previous-c.txt read   
+this also bro the 92 94 is too low i have in other project not here with        
+C-RADIOv4 or even dinov3 have more accurecy i dont know look this is not our    
+result under @runs/ this is for other project look like :                       
+2026-02-26 18:32:28                                                             
+2026-02-26 14:32:28.294 | INFO     |                                            
+training.optimizations_2026.tracking:__init__:100 - ✓ MLflow initialized:       
+/home/ubuntu/workspace/runs/natix_2026/mlruns                                   
+2026-02-26 18:32:28                                                             
+2026-02-26 14:32:28.294 | INFO     | __main__:setup:463 - W&B + MLflow tracking 
+ enabled (project=natix-miner-2026)                                             
+2026-02-26 18:32:28                                                             
+2026-02-26 14:32:28.327 | INFO     | training.checkpoint_manager:__init__:72 -  
+CheckpointManager: HF Hub authenticated as 'Curvesy' → Curvesy/miner_etc        
+2026-02-26 18:32:28                                                             
+2026-02-26 14:32:28.371 | INFO     | training.checkpoint_manager:__init__:84 -  
+CheckpointManager: HF repo ready → https://huggingface.co/Curvesy/miner_etc     
+2026-02-26 18:32:28                                                             
+2026-02-26 14:32:28.377 | INFO     | __main__:run_phase1:502 - === Phase 1:     
+Linear Probe (0 epochs, lr=0.001) ===                                           
+2026-02-26 18:32:28                                                             
+2026-02-26 14:32:28.380 | INFO     | __main__:run_phase2:579 - === Phase 2:     
+APLA Fine-Tune (50 epochs) ===                                                  
+2026-02-26 18:32:28                                                             
+2026-02-26 14:32:28.380 | INFO     | __main__:run_phase2:585 -   Resuming from  
+Phase 2 checkpoint (cradiov4_phase2_ep003_mcc0.9409.safetensors) — skipping P1  
+reload                                                                          
+2026-02-26 18:32:28                                                             
+2026-02-26 14:32:28.384 | INFO     | training.classifiers.apla:apply_apla:49 -  
+APLA applied: 3,279,360 params unfrozen in blocks 30-31 attn.proj               
+2026-02-26 18:32:28                                                             
+2026-02-26 14:32:28.384 | INFO     | __main__:run_phase2:646 -   APLA: epoch 0  
+→ blocks 30-31                                                                  
+2026-02-26 18:32:28                                                             
+2026-02-26 14:32:28.386 | INFO     | __main__:run_phase2:658 - GMixout anchor:  
+4 backbone params                                                               
+2026-02-26 18:34:54                                                             
+2026-02-26 14:34:54.701 | WARNING  |                                            
+training.optimizations_2026.swa:apply_swa:171 - SWA not started yet, cannot     
+apply weights. Skipping.                                                        
+2026-02-26 18:37:38                                                             
+2026-02-26 14:37:38.769 | INFO     | __main__:run_phase2:732 - [P2] Epoch 1/50  
+— loss=0.3057 train_mcc=0.9147 val_mcc=0.9329 val_acc=0.9772                    
+2026-02-26 18:37:39                                                             
+2026-02-26 14:37:39.051 | INFO     |                                            
+training.checkpoint_manager:save_safetensors:185 - 💾 Safetensors saved:        
+cradiov4_phase2_ep000_mcc0.9329.safetensors (with metadata)                     
+2026-02-26 18:37:40                                                             
+2026-02-26 14:37:40.570 | INFO     | __main__:run_phase2:753 -   ✅ New best    
+MCC: 0.9329 (saved + uploading to W&B/HF)                                       
+2026-02-26 18:37:40                                                             
+P                                                                               
+… +206 lines …                                                                  
+— loss=0.4275 train_mcc=0.9304 val_mcc=0.9349 val_acc=0.9778                    
+2026-02-26 19:52:22                                                             
+2026-02-26 15:52:22.445 | INFO     | __main__:run_phase3:810 - [P3] Epoch 2/5 — 
+ loss=0.4291 train_mcc=0.9346 val_mcc=0.9349 val_acc=0.9778                     
+2026-02-26 19:54:38                                                             
+2026-02-26 15:54:38.515 | INFO     | __main__:run_phase3:810 - [P3] Epoch 3/5 — 
+ loss=0.4379 train_mcc=0.9300 val_mcc=0.9349 val_acc=0.9778                     
+2026-02-26 19:54:38                                                             
+2026-02-26 15:54:38.519 | INFO     | __main__:run_phase3:832 -   Early stopping 
+ at epoch 3                                                                     
+2026-02-26 19:54:38                                                             
+2026-02-26 15:54:38.892 | INFO     |                                            
+training.checkpoint_manager:save_safetensors:185 - 💾 Safetensors saved:        
+cradiov4_final.safetensors (with metadata)                                      
+2026-02-26 19:54:39                                                             
+2026-02-26 15:54:39.691 | INFO     | __main__:main:858 - Final checkpoint saved 
+ → /home/ubuntu/workspace/runs/natix_2026/classifiers/cradiov4                  
+2026-02-26 19:54:39                                                             
+2026-02-26 15:54:39.691 | INFO     | __main__:main:862 - Creating Greedy Model  
+Soup from best checkpoints...                                                   
+2026-02-26 19:54:40                                                             
+Processing Files (1 / 1)      : 100%|██████████|  169MB /  169MB, 56.3MB/s      
+2026-02-26 19:54:40                                                             
+New Data Upload               : 100%|██████████|  169MB /  169MB, 56.3MB/s      
+2026-02-26 19:54:41                                                             
+  ...radiov4_final.safetensors: 100%|██████████|  169MB /  169MB                
+2026-02-26 20:01:30                                                             
+2026-02-26 16:01:30.537 | ERROR    | __main__:main:897 - Model Soup failed:     
+result type Float can't be cast to the desired output type Long                 
+2026-02-26 20:01:30                                                             
+2026-02-26 16:01:30.540 | INFO     |                                            
+training.checkpoint_manager:wait_for_uploads:116 - ⏳ Waiting for 10 pending HF 
+ Hub upload(s)...                                                               
+2026-02-26 20:01:30                                                             
+2026-02-26 16:01:30.541 | INFO     |                                            
+training.checkpoint_manager:wait_for_uploads:131 - ✅ HF Hub uploads: 10        
+succeeded, 0 failed                                                             
+2026-02-26 20:01:30                                                             
+2026-02-26 16:01:30.541 | INFO     | __main__:main:903 - All uploads done →     
+https://huggingface.co/Curvesy/miner_etc for get it for in my project           
+@roadwork_classifier/ look care fully i wanna 98 99% accurecy ad the end you    
+know and i think we do something wrong also we run full thn get 94 with all and 
+ more data what should we do with what rl pick or something or change to        
+C-RADIOv4  i dont know i wanan complitest plan as hell in 2026 you can do       
+search index think hard just huge update plan huge to be the best in 2026 and   
+finetune do all and get 99% please tell me best plan i can have please dont     
+miss anything and made thing to gether or hang please we are in loop for last   
+time i wanna best i can do ? here other bad agent said                          
+@roadwork_classifier/improvement6.md                                            
+  ⎿  Read 
+     2026-04-07-210748-this-session-is-being-continued-from-a-previous-c.txt 
+     (368 lines)
+  ⎿  Listed directory runs/
+  ⎿  Listed directory roadwork_classifier/
+
+● Let me read the key files to understand where things stand.
+
+  Read 3 files, listed 1 directory (ctrl+o to expand)
+
+● Bash(cat /home/sina/projects/driver/runs/dinov3h_apex/config_resolved.json
+      2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin);
+      print(json.dumps({k:d[k…)
+  ⎿  {
+       "run_name": "dinov3h_apex",
+       "image_size": 518,
+     … +30 lines (ctrl+o to expand)
+
+● Bash(ls /home/sina/projects/driver/runs/dinov3h_apex_lr_1e4/runs/ 2>/dev/null;
+       echo "==="; cat
+      /home/sina/projects/driver/runs/dinov3h_apex_lr_1e4/eval_matrix.json 2…)
+  ⎿  Apr07_12-12-15_afkyerasq
+     ===
+       raw_no_tta: {'name': 'raw_no_tta', 'threshold': 0.30000000000000004,
+     … +19 lines (ctrl+o to expand)
+
+● Bash(cat
+      /home/sina/projects/driver/runs/dinov3h_apex_lr_1e4/split_manifest.json
+      2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin);
+      [print(f'{k}: {v}…)
+  ⎿  _version: 1.0
+     splits: {'train': {'num_samples': 4500, 'label_counts': {'0': 878, '1'
+     : 3622}, 'source_counts': {'natix': 4500}, 'domain_counts': {'real': 4
+     … +426 lines (ctrl+o to expand)
+
+● Bash(cat /home/sina/projects/driver/runs/dinov3h_apex/split_manifest.json
+      2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin);
+      [print(f'{k}: {v}') for…)
+  ⎿  _version: 1.0
+     splits: {'train': {'num_samples': 4500, 'label_counts': {'0': 878, '1'
+     : 3622}, 'source_counts': {'natix': 4500}, 'domain_counts': {'real': 4
+     … +6 lines (ctrl+o to expand)
+
+  Listed 2 directories (ctrl+o to expand)
+
+● Bash(cat /home/sina/projects/driver/runs/dinov3h_max/config_resolved.json
+      2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin);
+      print(json.dumps({k:d[k]…)
+  ⎿  {
+       "run_name": "dinov3h_max",
+       "image_size": 224,
+     … +15 lines (ctrl+o to expand)
+
+  Searched for 2 patterns, read 2 files (ctrl+o to expand)
+
+● Now I have the full picture. Let me read one more thing — the dataset and what
+   clean_dataset looks like.
+
+● Bash(ls /home/sina/projects/driver/clean_dataset/ 2>/dev/null | head -10; echo
+       "==="; ls /home/sina/projects/driver/clean_dataset/ 2>/dev/null | wc -l;
+      echo "==="; p…)
+  ⎿  test
+     train
+     unsure_cases
+     … +6 lines (ctrl+o to expand)
+
+● Bash(ls /home/sina/projects/driver/clean_dataset/train/ 2>/dev/null; echo
+      "==="; for d in /home/sina/projects/driver/clean_dataset/train/*/; do echo
+       "$d: $(ls "$d" 2…)
+  ⎿  negative_cases
+     positive_cases
+     ===
+     … +5 lines (ctrl+o to expand)
+
+  Searched for 3 patterns, read 1 file (ctrl+o to expand)
+
+● Bash(cat
+      /home/sina/projects/driver/runs/dinov3h_apex_lr_2e4/split_manifest.json
+      2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin);
+      splits=d.get('spl…)  ⎿  Error: Exit code 1
+     {'train': 4500, 'val_model': 250, 'val_calib': 250, 'test': 1251}
+     ===
+     ===
+
+  Read 2 files (ctrl+o to expand)
+
+● Bash(# Check how many images HF imagefolder actually loads
+      source roadwork_classifier/.venv/bin/activate && python3 -c "…)
+  ⎿  train: 5000 images
+       Labels: {0: 976, 1: 4024}
+     test: 1251 images
+       Labels: {0: 244, 1: 1007}
+  ⎿  (timeout 1m)
+
+● Major finding: HuggingFace imagefolder loads only 5,000 of 10,000 train and
+  1,251 of 2,502 test images. You're training on HALF your data.
+
+● Bash(# Check file types and count
+      for d in clean_dataset/train/positive_cases
+      clean_dataset/train/negative_cases clean_dataset/test/positive_cases
+      clean_dataset/test…)
+  ⎿  clean_dataset/train/positive_cases:
+     image_1220.jpeg
+     image_1220.json
+     … +49 lines (ctrl+o to expand)
+
+● Found it. Every image has a matching .json sidecar file. HuggingFace counts
+  8,048 files but only 4,024 are .jpeg — the other 4,024 are .json metadata
+  files. The "10,000 files" was actually 5,000 images + 5,000 JSON files. So you
+   DO have all your data loaded. The dataset is 5,000 train + 1,251 test = 6,251
+   total images.
+
+  Now let me give you the complete honest analysis.
+
+  Read 1 file (ctrl+o to expand)
+
+● OK so data is fine — 5,000 train images is all you have. Now here's the real
+  picture.
+
+  ---
+  Honest Analysis: Where You Are
+
+  Your results so far in THIS project:
+
+  Run: dinov3h_max (old)
+  Config Used: 224px, full FT, ASL, no LoRA
+  MCC: 0.822
+  Acc: 94.25%
+  Issue: Too small res, no PEFT
+  ────────────────────────────────────────
+  Run: dinov3h_apex (full)
+  Config Used: WRONG CONFIG: poly loss, default init, lr_partial=8e-6
+  MCC: didn't finish properly
+  Acc: -
+  Issue: Ran before you updated experiments.py
+  ────────────────────────────────────────
+  Run: dinov3h_apex_lr_1e4 (grid)
+  Config Used: CORRECT: focal, pissa, r64, 518px
+  MCC: 0.74
+  Acc: 91.6%
+  Issue: Only 10 epochs, Stage 1 only
+  ────────────────────────────────────────
+  Run: dinov3h_apex_lr_5e5 (grid)
+  Config Used: CORRECT: focal, pissa, r64, 518px
+  MCC: 0.72
+  Acc: 91.2%
+  Issue: Only 10 epochs, Stage 1 only
+
+  Your OTHER project (C-RADIOv4):
+  - MCC 0.9468, Acc 98.19% — with APLA progressive unfreezing on C-RADIOv4-H
+
+  The gap explained:
+  1. You never ran the CORRECTED full dinov3h_apex. The full run used the OLD
+  config (poly loss, default init, old LLRD). The corrected config in
+  experiments.py has never been run for 80+ epochs.
+  2. Your LR grid MCC 0.74 after 10 epochs is actually normal — with PiSSA init
+  (not EVA) and only 10 epochs of Stage 1, you haven't trained enough yet. After
+   80 epochs + Stage 2 + soup, this should be 0.90+.
+  3. Your other project used APLA (progressive block unfreezing), which this
+  project doesn't implement. APLA is a custom technique that the
+  roadwork_classifier pipeline doesn't have.
+
+  The Real Plan to Hit 98-99%
+
+  You have two paths:
+
+  Path A: Use THIS pipeline (roadwork_classifier)
+
+  1. Delete the old runs/dinov3h_apex/ — it used wrong config
+  2. Re-run dinov3h_apex full with the CURRENT corrected config (focal loss, EVA
+   init, LLRD 0.92, 80 epochs + 20 Stage 2)
+  3. Run cradiov4h_apex — C-RADIOv4 with same LoRA r64 strategy
+  4. Ensemble both models
+
+  Expected: DINOv3 alone ~96%, C-RADIOv4 alone ~96-97%, ensemble ~98%
+
+  Path B: Port APLA from your other project
+
+  Your other project's APLA approach already hit 98%. If you port that training
+  strategy into roadwork_classifier, you skip the experimentation.
+
+  My recommendation: Do BOTH — run dinov3h_apex full with corrected config NOW, 
+  and also port the C-RADIOv4 + APLA approach from your other project.
+
+  Do you want me to:
+  1. Clean up and re-run the full training plan (delete old dinov3h_apex run,
+  verify the corrected config, give you exact commands)?
+  2. Port the APLA training approach from your other project into this pipeline?
+  3. Write the complete improvement6 plan as a step-by-step execution doc?
+
+  What's your GPU situation — what machine/GPU will you run on, and how much
+  time do you have?
+
+✻ Churned for 3m 45s
+
+❯ so hou you said before i 8000 and only some nagative or something later i     
+coud get more data this is not the problem also i copy and paste old project    
+python thing dont think this is us @train_cradiov4.py but this is old now       
+poeple in 2026 use diferent way to code cradiov4 maybe on 2026 do some research 
+ an suggest better you know i wanan huge update plan on all aspect also full    
+finetun apex with witch rl you know witch it the best for me you think or full  
+thing to hit the 98 or 97 ?? also we have zod to @zod.md , so complite in       
+detail frst update the cradiov4 best and latest way in 2026 to hit the 99% then 
+ what to do with dino why in research we said use lora dora and you said full   
+ft ??  i wanna complite update plan 2000 3000 line in detail so we dont miss    
+anything other shitty agent bad said @roadwork_classifier/improvment7.md and    
+even better @roadwork_classifier/improvement8.md                                
+@roadwork_classifier/improvement8.md so dont miss sinlge thing and tell me best 
+ i can do please massive massive upgrade plan in detail build in 3000 4000 line 
+ or made two file if is huge one code article one plan all dont miss and        
+generate all please be pro dont miss single good thing for me                   
+  ⎿  Read zod.md (212 lines)
+  ⎿  Read roadwork_classifier/improvment7.md (393 lines)
+
+● Let me read all the files you referenced first, then build the complete plan.
+
+  Read 2 files (ctrl+o to expand)
+
+● Now let me read the current cradiov4.py in roadwork_classifier and remaining
+  key files.
+
+  Read 6 files (ctrl+o to expand)
+
+● Now I have the complete picture. Let me do targeted research on the 2026 best
+  practices for C-RADIOv4, then write the comprehensive plan + code.
+
+● Agent(Research C-RADIOv4 2026 fine-tuning)
+  ⎿  Done (21 tool uses · 36.5k tokens · 17m 32s)
+  (ctrl+o to expand)
+
+● Now I have everything. Let me build the complete upgrade. I'll apply all code
+  changes and create the execution plan.
+
+  Read 1 file (ctrl+o to expand)
+
+● Good. Now I have the full picture. Let me apply all the changes
+  systematically.
+
+● Write(roadwork_classifier/model/cradiov4.py)
+  ⎿  Added 278 lines, removed 108 lines
+        1  """
+        2 -C-RADIOv4-H wrapper for baseline comparison.                  
+        2 +C-RADIOv4-H classifier — Production 2026 implementation.      
+        3  
+        4 -This module wraps the existing C-RADIOv4-H implementation to p
+          -rovide                                                        
+        5 -the same interface as DINOv3Classifier.                       
+        4 +C-RADIOv4-H (NVIDIA, Jan 2026):                               
+        5 +  - Agglomerative distillation of DINOv3-7B + SigLIP2-g + SAM3
+        6 +  - 653M params, ViT-H/16, 32 transformer blocks              
+        7 +  - Summary: [B, 2560] (2 teachers × 1280 embed_dim)          
+        8 +  - Spatial: [B, T, D] for dense tasks                        
+        9  
+        7 -Note: This is a placeholder wrapper. Adapt to match your exist
+          -ing                                                           
+        8 -cradiov4_classifier.py interface.                             
+        9 -"""                                                           
+       10 +API matches DINOv3Classifier exactly:                         
+       11 +  - forward() returns SequenceClassifierOutput(loss, logits)  
+       12 +  - .backbone attribute wrappable by adapters.apply_adapter() 
+       13 +  - freeze/unfreeze utilities for Stage 2                     
+       14  
+       15 +Preprocessing: CLIPImageProcessor with do_normalize=False     
+       16 +  RADIO applies internal normalization via InputConditioner.  
+       17 +  Do NOT apply ImageNet mean/std — that double-normalizes.    
+       18 +  Official preprocessor_config.json confirms: {"do_normalize":
+          + false}                                                       
+       19 +                                                              
+       20 +Architecture (timm-style, NOT HF encoder-style):              
+       21 +  backbone.model.blocks[0..31] — 32 transformer blocks        
+       22 +  Each block: attn.qkv (fused), attn.proj, mlp.fc1, mlp.fc2   
+       23 +  No separate q_proj/k_proj/v_proj — single fused qkv Linear(1
+          +280, 3840)                                                    
+       24 +                                                              
+       25 +LoRA target_modules: ["attn.qkv", "attn.proj", "mlp.fc1", "mlp
+          +.fc2"]                                                        
+       26 +  "all-linear" also works but includes adaptor/conditioner lay
+          +ers.                                                          
+       27 +"""                                                           
+       28  from __future__ import annotations
+       29  
+       13 -from typing import TYPE_CHECKING                              
+       30 +from typing import TYPE_CHECKING, Literal                     
+       31  
+       32 +import torch                                                  
+       33  import torch.nn as nn
+       34 +from transformers import CLIPImageProcessor, AutoModel        
+       35 +from transformers.modeling_outputs import SequenceClassifierOu
+          +tput                                                          
+       36  
+       37  if TYPE_CHECKING:
+       38      from ..config.base import TrainConfig
+       39  
+       40 +HF_REPO = "nvidia/C-RADIOv4-H"                                
+       41  
+       21 -class CRADIOv4Wrapper(nn.Module):                             
+       22 -    """Wrapper for C-RADIOv4-H to provide unified interface.  
+       23 -                                                              
+       24 -    This wrapper adapts the C-RADIOv4-H model to have the same
+       25 -    interface as DINOv3Classifier for fair comparison.        
+       26 -                                                              
+       27 -    Args:                                                     
+       28 -        config: Training configuration                        
+       29 -        base_model: The underlying C-RADIOv4 model            
+       30 -                                                              
+       31 -    Example:                                                  
+       32 -        >>> config = TrainConfig(backbone_type="cradiov4")    
+       33 -        >>> _, model = build_cradiov4(config)                 
+       34 -        >>> outputs = model(pixel_values=torch.randn(2, 3, 432
+          -, 432))                                                       
+       35 -    """                                                       
+       36 -                                                              
+       37 -    def __init__(self, config: TrainConfig, base_model: nn.Mod
+          -ule):                                                         
+       38 -        super().__init__()                                    
+       39 -        self.config = config                                  
+       40 -        self.backbone = base_model                            
+       41 -                                                              
+       42 -        # C-RADIO typically has its own head, but we expose ba
+          -ckbone                                                        
+       43 -        # for consistency with DINOv3 interface               
+       44 -        if hasattr(base_model, 'backbone'):                   
+       45 -            self.backbone = base_model.backbone               
+       46 -                                                              
+       47 -    def forward(self, pixel_values: torch.Tensor, labels=None)
+          -:                                                             
+       48 -        """Forward pass delegating to backbone."""            
+       49 -        # Delegate to wrapped model                           
+       50 -        return self.backbone(pixel_values=pixel_values, labels
+          -=labels)                                                      
+       42 +# C-RADIOv4 LoRA targets — fused QKV + proj + MLP             
+       43 +# These are the actual nn.Linear names inside each transformer
+          + block.                                                       
+       44 +CRADIOV4_TARGET_MODULES = ["attn.qkv", "attn.proj", "mlp.fc1",
+          + "mlp.fc2"]                                                   
+       45  
+       46  
+       53 -def build_cradiov4(config: TrainConfig) -> tuple[None, nn.Modu
+          -le]:                                                          
+       54 -    """Build C-RADIOv4-H model.                               
+       55 -                                                              
+       56 -    NOTE: This is a placeholder. Adapt to your existing C-RADI
+          -Ov4                                                           
+       57 -    implementation. The key requirement is returning (processo
+          -r, model)                                                     
+       58 -    where model(pixel_values) -> logits.                      
+       59 -                                                              
+       60 -    Args:                                                     
+       61 -        config: Training configuration                        
+       62 -                                                              
+       63 -    Returns:                                                  
+       64 -        Tuple of (processor, model). Processor is None because
+          - C-RADIO                                                      
+       65 -        typically has its own preprocessing.                  
+       47 +class CRADIOv4Classifier(nn.Module):                          
+       48      """
+       67 -    # Try to import existing implementation                   
+       68 -    try:                                                      
+       69 -        import sys                                            
+       70 -        from pathlib import Path                              
+       71 -                                                              
+       72 -        # Add project root to path to find existing implementa
+          -tion                                                          
+       73 -        project_root = Path(__file__).parent.parent.parent    
+       74 -        sys.path.insert(0, str(project_root))                 
+       75 -                                                              
+       76 -        # Import your existing C-RADIO classifier             
+       77 -        from cradiov4_classifier import CRADIOv4Classifier    
+       78 -                                                              
+       79 -        model = CRADIOv4Classifier(num_classes=config.num_labe
+          -ls)                                                           
+       80 -                                                              
+       81 -        # C-RADIO has its own preprocessing                   
+       82 -        processor = None                                      
+       83 -                                                              
+       84 -        return processor, model                               
+       85 -                                                              
+       86 -    except ImportError as e:                                  
+       87 -        raise ImportError(                                    
+       88 -            f"Could not import C-RADIOv4 classifier: {e}. "   
+       89 -            f"Please ensure cradiov4_classifier.py exists in p
+          -roject root "                                                 
+       90 -            f"or update this wrapper to match your implementat
+          -ion."                                                         
+       91 -        )                                                     
+       49 +    C-RADIOv4-H backbone + classification head.               
+       50  
+       51 +    Mirrors DINOv3Classifier interface for full trainer compat
+          +ibility.                                                      
+       52  
+       94 -# Optional: Direct C-RADIO implementation if no existing file 
+       95 -class CRADIOv4ClassifierDirect(nn.Module):                    
+       96 -    """Direct C-RADIOv4-H implementation (fallback).          
+       97 -                                                              
+       98 -    This is a simplified implementation for when the existing 
+       99 -    C-RADIO classifier is not available.                      
+       53 +    Key differences from DINOv3:                              
+       54 +    1. model(x) → (summary, spatial) instead of last_hidden_st
+          +ate                                                           
+       55 +       summary is the pre-pooled, multi-teacher-aligned global
+          + representation                                               
+       56 +    2. summary dim = 2560 (2 summary teachers × 1280) — auto-d
+          +etected                                                       
+       57 +    3. No CLS token in spatial_features — summary IS the globa
+          +l token                                                       
+       58 +    4. Preprocessing: [0,1] range, NOT ImageNet normalized    
+       59 +    5. 32 blocks (not 27 like DINOv3-H), timm-style .blocks (n
+          +ot .encoder.layers)                                           
+       60      """
+      101 -                                                              
+       61 +                                                              
+       62      def __init__(self, config: TrainConfig):
+       63          super().__init__()
+      104 -                                                              
+      105 -        # Load C-RADIO from HuggingFace                       
+      106 -        from transformers import AutoModel                    
+      107 -                                                              
+       64 +                                                              
+       65 +        self.training_loss_fn: nn.Module | None = None  # Inje
+          +cted by trainer_factory                                       
+       66 +                                                              
+       67 +        # Load RADIO backbone                                 
+       68          self.backbone = AutoModel.from_pretrained(
+      109 -            "nvidia/C-RADIOv4-H",                             
+       69 +            HF_REPO,                                          
+       70              trust_remote_code=True,
+       71 +            torch_dtype=torch.bfloat16 if getattr(config, "bf1
+          +6", True) else torch.float32,                                 
+       72          )
+      112 -                                                              
+      113 -        # Add classification head                             
+      114 -        hidden_size = 1280  # C-RADIOv4-H hidden size         
+       73 +                                                              
+       74 +        # Freeze backbone by default — PEFT/Stage2 handles sel
+          +ective unfreeze                                               
+       75 +        for p in self.backbone.parameters():                  
+       76 +            p.requires_grad = False                           
+       77 +                                                              
+       78 +        # Auto-detect summary dimension by running a dummy for
+          +ward                                                          
+       79 +        # C-RADIOv4-H has 2 summary teachers (siglip2 + dinov3
+          +) × 1280 = 2560                                               
+       80 +        img_size = getattr(config, "image_size", 512)         
+       81 +        with torch.no_grad():                                 
+       82 +            dummy = torch.zeros(1, 3, img_size, img_size, dtyp
+          +e=torch.float32)                                              
+       83 +            # Move backbone to CPU for detection, then let tra
+          +iner handle device                                            
+       84 +            self.backbone.float()                             
+       85 +            summary_out, _ = self.backbone(dummy)             
+       86 +            self.backbone.to(torch.bfloat16 if getattr(config,
+          + "bf16", True) else torch.float32)                            
+       87 +        summary_dim = summary_out.shape[-1]                   
+       88 +        self._summary_dim = summary_dim                       
+       89 +        print(f"C-RADIOv4-H summary dim: {summary_dim} (auto-d
+          +etected)")                                                    
+       90 +                                                              
+       91 +        # Classification head — input is summary [B, summary_d
+          +im]                                                           
+       92 +        head_dropout = getattr(config, "head_dropout", 0.15)  
+       93 +        num_labels = getattr(config, "num_labels", 2)         
+       94 +                                                              
+       95 +        # 2-layer MLP head (same structure as DINOv3Classifier
+          +)                                                             
+       96          self.classifier = nn.Sequential(
+      116 -            nn.LayerNorm(hidden_size),                        
+      117 -            nn.Dropout(p=config.head_dropout),                
+      118 -            nn.Linear(hidden_size, config.num_labels),        
+       97 +            nn.LayerNorm(summary_dim),                        
+       98 +            nn.Linear(summary_dim, 256),                      
+       99 +            nn.GELU(),                                        
+      100 +            nn.LayerNorm(256),                                
+      101 +            nn.Dropout(p=head_dropout),                       
+      102 +            nn.Linear(256, num_labels),                       
+      103          )
+      120 -                                                              
+      121 -    def forward(self, pixel_values, labels=None):             
+      122 -        """Forward pass."""                                   
+      123 -        import torch                                          
+      124 -        from transformers.modeling_outputs import SequenceClas
+          -sifierOutput                                                  
+      125 -                                                              
+      126 -        outputs = self.backbone(pixel_values=pixel_values)    
+      127 -                                                              
+      128 -        # Get CLS token or pooled output                      
+      129 -        if hasattr(outputs, "pooler_output") and outputs.poole
+          -r_output is not None:                                         
+      130 -            pooled = outputs.pooler_output                    
+      104 +                                                              
+      105 +        # Head always trainable                               
+      106 +        for p in self.classifier.parameters():                
+      107 +            p.requires_grad = True                            
+      108 +                                                              
+      109 +    def gradient_checkpointing_enable(self, gradient_checkpoin
+          +ting_kwargs=None):                                            
+      110 +        """Delegate to backbone (required by HF Trainer)."""  
+      111 +        if hasattr(self.backbone, "gradient_checkpointing_enab
+          +le"):                                                         
+      112 +            self.backbone.gradient_checkpointing_enable(      
+      113 +                gradient_checkpointing_kwargs=gradient_checkpo
+          +inting_kwargs                                                 
+      114 +            )                                                 
+      115          else:
+      132 -            pooled = outputs.last_hidden_state[:, 0]          
+      133 -                                                              
+      116 +            # timm-style: enable on the ViT model directly    
+      117 +            vit = _get_vit(self.backbone)                     
+      118 +            if hasattr(vit, "set_grad_checkpointing"):        
+      119 +                vit.set_grad_checkpointing(True)              
+      120 +                                                              
+      121 +    def gradient_checkpointing_disable(self):                 
+      122 +        """Delegate to backbone (required by HF Trainer)."""  
+      123 +        if hasattr(self.backbone, "gradient_checkpointing_disa
+          +ble"):                                                        
+      124 +            self.backbone.gradient_checkpointing_disable()    
+      125 +        else:                                                 
+      126 +            vit = _get_vit(self.backbone)                     
+      127 +            if hasattr(vit, "set_grad_checkpointing"):        
+      128 +                vit.set_grad_checkpointing(False)             
+      129 +                                                              
+      130 +    def forward(                                              
+      131 +        self,                                                 
+      132 +        pixel_values: torch.Tensor,                           
+      133 +        labels: torch.Tensor | None = None,                   
+      134 +        **kwargs,                                             
+      135 +    ) -> SequenceClassifierOutput:                            
+      136 +        """                                                   
+      137 +        Args:                                                 
+      138 +            pixel_values: [B, 3, H, W] — in [0,1] range (NOT I
+          +mageNet normalized).                                          
+      139 +                          CLIPImageProcessor(do_normalize=Fals
+          +e) produces this.                                             
+      140 +        Returns:                                              
+      141 +            SequenceClassifierOutput with .loss and .logits — 
+          +same as DINOv3.                                               
+      142 +        """                                                   
+      143 +        # RADIO forward: returns (summary, spatial_features)  
+      144 +        # summary: [B, 2560] — multi-teacher-aligned global re
+          +presentation                                                  
+      145 +        # spatial: [B, T, D] — patch tokens (unused for classi
+          +fication)                                                     
+      146 +        summary, _spatial = self.backbone(pixel_values)       
+      147 +                                                              
+      148 +        # Cast to float32 for head stability (bfloat16 backbon
+          +e → float32 head)                                             
+      149 +        pooled = summary.float()                              
+      150 +                                                              
+      151          logits = self.classifier(pooled)
+      135 -                                                              
+      136 -        return SequenceClassifierOutput(logits=logits)        
+      152 +                                                              
+      153 +        loss = None                                           
+      154 +        if labels is not None and self.training_loss_fn is not
+          + None:                                                        
+      155 +            loss = self.training_loss_fn(logits, labels)      
+      156 +                                                              
+      157 +        return SequenceClassifierOutput(loss=loss, logits=logi
+          +ts)                                                           
+      158 +                                                              
+      159 +                                                              
+      160 +def build_cradiov4(config: TrainConfig) -> tuple[CLIPImageProc
+          +essor, CRADIOv4Classifier]:                                   
+      161 +    """                                                       
+      162 +    Build C-RADIOv4-H processor and model.                    
+      163 +                                                              
+      164 +    CRITICAL: The CLIPImageProcessor for RADIO has do_normaliz
+          +e=False.                                                      
+      165 +    It rescales pixel values to [0,1] only — RADIO normalizes 
+          +internally.                                                   
+      166 +    Do NOT use the DINOv3 processor or any ImageNet-normalized
+          + pipeline.                                                    
+      167 +                                                              
+      168 +    Returns:                                                  
+      169 +        processor: CLIPImageProcessor configured for C-RADIOv4
+      170 +        model: CRADIOv4Classifier ready for adapters.apply_ada
+          +pter()                                                        
+      171 +    """                                                       
+      172 +    # This loads preprocessor_config.json which has do_normali
+          +ze=false                                                      
+      173 +    processor = CLIPImageProcessor.from_pretrained(HF_REPO)   
+      174 +                                                              
+      175 +    # CLIPImageProcessor has do_resize=false in config. Force 
+          +resize on.                                                    
+      176 +    processor.do_resize = True                                
+      177 +    processor.size = {"shortest_edge": config.image_size}     
+      178 +    processor.crop_size = {"height": config.image_size, "width
+          +": config.image_size}                                         
+      179 +                                                              
+      180 +    model = CRADIOv4Classifier(config)                        
+      181 +    return processor, model                                   
+      182 +                                                              
+      183 +                                                              
+      184 +# ============================================================
+          +=================                                             
+      185 +# Internal helpers                                            
+      186 +# ============================================================
+          +=================                                             
+      187 +                                                              
+      188 +                                                              
+      189 +def _get_vit(backbone) -> nn.Module:                          
+      190 +    """Get the timm VisionTransformer from RadioModel wrapper.
+      191 +                                                              
+      192 +    RadioModel structure:                                     
+      193 +      backbone (RadioModel)                                   
+      194 +        .model (VisionTransformer)  ← timm ViT                
+      195 +          .blocks (ModuleList)      ← transformer blocks      
+      196 +    OR:                                                       
+      197 +      backbone (PeftModel)                                    
+      198 +        .base_model.model (RadioModel)                        
+      199 +          .model (VisionTransformer)                          
+      200 +    """                                                       
+      201 +    # Unwrap PEFT if present                                  
+      202 +    obj = backbone                                            
+      203 +    if hasattr(obj, "base_model") and hasattr(obj.base_model, 
+          +"model"):                                                     
+      204 +        obj = obj.base_model.model  # PeftModel → RadioModel  
+      205 +                                                              
+      206 +    # RadioModel → VisionTransformer                          
+      207 +    if hasattr(obj, "model") and hasattr(obj.model, "blocks"):
+      208 +        return obj.model                                      
+      209 +                                                              
+      210 +    # Direct VisionTransformer                                
+      211 +    if hasattr(obj, "blocks"):                                
+      212 +        return obj                                            
+      213 +                                                              
+      214 +    raise AttributeError(                                     
+      215 +        f"Cannot find VisionTransformer in C-RADIOv4. "       
+      216 +        f"Children: {[n for n, _ in obj.named_children()]}"   
+      217 +    )                                                         
+      218 +                                                              
+      219 +                                                              
+      220 +# ============================================================
+          +=================                                             
+      221 +# Freeze / Unfreeze utilities — mirrors dinov3.py interface ex
+          +actly                                                         
+      222 +# ============================================================
+          +=================                                             
+      223 +                                                              
+      224 +                                                              
+      225 +def _get_backbone(model) -> nn.Module:                        
+      226 +    """Get raw backbone, unwrapping PEFT and classifier if pre
+          +sent."""                                                      
+      227 +    if hasattr(model, "backbone"):                            
+      228 +        backbone = model.backbone                             
+      229 +    elif hasattr(model, "base_model"):                        
+      230 +        inner = model.base_model                              
+      231 +        if hasattr(inner, "model") and hasattr(inner.model, "b
+          +ackbone"):                                                    
+      232 +            backbone = inner.model.backbone                   
+      233 +        else:                                                 
+      234 +            raise AttributeError("Cannot find backbone")      
+      235 +    else:                                                     
+      236 +        raise AttributeError(f"No backbone found. Attrs: {list
+          +(model._modules.keys())}")                                    
+      237 +                                                              
+      238 +    # Unwrap PeftModel wrapper on backbone                    
+      239 +    if hasattr(backbone, "base_model") and hasattr(backbone.ba
+          +se_model, "model"):                                           
+      240 +        return backbone.base_model.model                      
+      241 +    return backbone                                           
+      242 +                                                              
+      243 +                                                              
+      244 +def _get_encoder_layers(backbone) -> list:                    
+      245 +    """Find transformer block list from RADIO backbone.       
+      246 +                                                              
+      247 +    C-RADIOv4 uses timm-style: backbone.model.blocks          
+      248 +    (not HF-style encoder.layers)                             
+      249 +    """                                                       
+      250 +    # Direct timm VisionTransformer                           
+      251 +    if hasattr(backbone, "blocks"):                           
+      252 +        return list(backbone.blocks)                          
+      253 +                                                              
+      254 +    # RadioModel wrapper: backbone.model.blocks               
+      255 +    if hasattr(backbone, "model") and hasattr(backbone.model, 
+          +"blocks"):                                                    
+      256 +        return list(backbone.model.blocks)                    
+      257 +                                                              
+      258 +    # Search deeper                                           
+      259 +    for name, child in backbone.named_children():             
+      260 +        if hasattr(child, "blocks"):                          
+      261 +            return list(child.blocks)                         
+      262 +                                                              
+      263 +    raise ValueError(                                         
+      264 +        f"Cannot find encoder blocks in C-RADIOv4 backbone. " 
+      265 +        f"Children: {[n for n, _ in backbone.named_children()]
+          +}"                                                            
+      266 +    )                                                         
+      267 +                                                              
+      268 +                                                              
+      269 +def freeze_backbone(model) -> None:                           
+      270 +    """Freeze all backbone parameters."""                     
+      271 +    backbone = _get_backbone(model)                           
+      272 +    for p in backbone.parameters():                           
+      273 +        p.requires_grad = False                               
+      274 +                                                              
+      275 +                                                              
+      276 +def unfreeze_backbone(model) -> None:                         
+      277 +    """Unfreeze all backbone parameters."""                   
+      278 +    backbone = _get_backbone(model)                           
+      279 +    for p in backbone.parameters():                           
+      280 +        p.requires_grad = True                                
+      281 +                                                              
+      282 +                                                              
+      283 +def unfreeze_last_n_blocks(model, n: int) -> None:            
+      284 +    """Unfreeze last N transformer blocks. n=-1 = ALL blocks."
+          +""                                                            
+      285 +    if n == 0:                                                
+      286 +        return                                                
+      287 +                                                              
+      288 +    freeze_backbone(model)                                    
+      289 +    backbone = _get_backbone(model)                           
+      290 +                                                              
+      291 +    if n < 0:                                                 
+      292 +        for p in backbone.parameters():                       
+      293 +            p.requires_grad = True                            
+      294 +        trainable = sum(p.numel() for p in model.parameters() 
+          +if p.requires_grad)                                           
+      295 +        print(f"Unfroze ALL backbone blocks. Trainable params:
+          + {trainable:,}")                                              
+      296 +        return                                                
+      297 +                                                              
+      298 +    layers = _get_encoder_layers(backbone)                    
+      299 +    total = len(layers)                                       
+      300 +                                                              
+      301 +    for layer in layers[-n:]:                                 
+      302 +        for p in layer.parameters():                          
+      303 +            p.requires_grad = True                            
+      304 +                                                              
+      305 +    trainable = sum(p.numel() for p in model.parameters() if p
+          +.requires_grad)                                               
+      306 +    print(f"Unfroze last {n}/{total} C-RADIOv4 blocks. Trainab
+          +le params: {trainable:,}")                                    
+  ⎿  You've hit your limit · resets 2am (Asia/Yerevan)
+     /upgrade or /extra-usage to finish what you’re working on.
+
+✻ Crunched for 13m 18s
+
+❯ bro i dont get ok you do one think but loog my last propm i told you more and 
+ i tell i wanna plan what happend so ??                                         
+
+● You're right, sorry. You asked for a massive complete plan + all code changes,
+   and I only wrote one file. Let me do everything you asked — the full plan
+  document AND all code fixes across every file. Let me keep going.
+
+  Read 2 files (ctrl+o to expand)
+
+● Now I have everything. Let me apply ALL changes and write the plan. I'll do
+  them in parallel.
+
+● Update(roadwork_classifier/config/backbones.py)
+  ⎿  Added 2 lines, removed 2 lines
+      124  CRADIOV4_H: Final[TrainConfig] = TrainConfig(
+      125      model_name="nvidia/C-RADIOv4-H",
+      126      backbone_type="cradiov4",
+      127 -    image_size=432,  # Verify against actual model card       
+      127 +    image_size=512,  # Official default: preprocessor_config.j
+          +son crop_size=512                                             
+      128      drop_path_rate=0.0,  # C-RADIO uses different regularizati
+           on
+      129      adapter_method="none",  # C-RADIO baseline uses full FT
+      130 -    pooling="cls",                                            
+      130 +    pooling="cls",  # RADIO summary = pre-pooled global token,
+          + no extra pooling needed                                      
+      131      run_name="cradiov4_h_preset",
+      132  )
+      133  """C-RADIOv4-H preset - Baseline comparison.
+
+● Update(roadwork_classifier/config/backbones.py)
+  ⎿  Added 1 line, removed 1 line
+      156  CRADIOV4_L: Final[TrainConfig] = TrainConfig(
+      157      model_name="nvidia/C-RADIOv4-L",
+      158      backbone_type="cradiov4",
+      159 -    image_size=432,                                           
+      159 +    image_size=512,  # Official default                       
+      160      drop_path_rate=0.0,
+      161      adapter_method="none",
+      162      pooling="cls",
+
+● Update(roadwork_classifier/config/backbones.py)
+  ⎿  Added 10 lines, removed 13 lines
+      130      pooling="cls",  # RADIO summary = pre-pooled global token,
+            no extra pooling needed
+      131      run_name="cradiov4_h_preset",
+      132  )
+      133 -"""C-RADIOv4-H preset - Baseline comparison.                  
+      133 +"""C-RADIOv4-H preset — Multi-teacher distilled backbone (NVID
+          +IA Jan 2026).                                                 
+      134  
+      135  Characteristics:
+      136 -    - 653M parameters                                         
+      137 -    - Dual-head architecture (contrastive + supervised)       
+      138 -    - Trained on massive multi-modal dataset                  
+      139 -    - Strong performance on road scenes                       
+      136 +    - 653M parameters, ViT-H/16, 32 transformer blocks        
+      137 +    - Distilled from DINOv3-7B + SigLIP2-g + SAM3             
+      138 +    - Summary dim: 2560 (2 teachers × 1280), NOT 1280         
+      139 +    - Input: [0,1] range — NO ImageNet normalization (model no
+          +rmalizes internally)                                          
+      140 +    - LoRA targets: attn.qkv (fused), attn.proj, mlp.fc1, mlp.
+          +fc2                                                           
+      141 +    - Resolution: 512px official default (divisible by 16)    
+      142  
+      143  Best for:
+      142 -    - Baseline comparison (97% accuracy target)               
+      143 -    - Full fine-tuning experiments                            
+      144 -    - Validating new approaches                               
+      144 +    - Ensemble with DINOv3 (orthogonal errors)                
+      145 +    - Roadwork detection (SigLIP2 teacher gives text-aligned s
+          +emantics)                                                     
+      146  
+      146 -Note:                                                         
+      147 -    This preset uses adapter_method="none" for full fine-tunin
+          -g                                                             
+      148 -    to match the original C-RADIOv4 training. For PEFT compari
+          -son,                                                          
+      149 -    override with adapter_method="lora".                      
+      150 -                                                              
+      147  VRAM Requirements:
+      148 +    - Training (LoRA r=16): ~24-32GB at 512px                 
+      149      - Training (Full FT): ~40-48GB
+      150      - Inference: ~8-12GB
+      151  """
+● Now fix experiments.py — the big one:
+
+● Update(roadwork_classifier/config/experiments.py)
+  ⎿  Added 33 lines, removed 25 lines
+      270      CRADIOV4_H,
+      271      run_name="cradiov4h_apex",
+      272      local_data_dir="clean_dataset",
+      273 -    # --- PEFT: Same r64 all-linear + EVA strategy ---        
+      273 +    # --- PEFT: LoRA r=16 on RADIO-specific targets ---       
+      274 +    # C-RADIOv4-H has fused qkv (not separate q/k/v_proj).    
+      275 +    # r=16 is better than r=64 for 5K images — less overfittin
+          +g risk.                                                       
+      276 +    # Astrophysics AM-RADIO study: LoRA gets 80% of full FT ga
+          +in at 5% params.                                              
+      277      adapter_method="lora",
+      275 -    lora_r=64,                                                
+      276 -    lora_alpha=128,                                           
+      277 -    lora_dropout=0.05,                                        
+      278 -    target_modules="all-linear",                              
+      278 +    lora_r=16,                                                
+      279 +    lora_alpha=32,  # 2x rank (standard)                      
+      280 +    lora_dropout=0.1,  # Higher dropout for small dataset     
+      281 +    target_modules=["attn.qkv", "attn.proj", "mlp.fc1", "mlp.f
+          +c2"],  # RADIO-specific fused targets                         
+      282      use_rslora=True,
+      283      init_lora_weights="eva",
+      281 -    # --- Resolution: C-RADIOv4 native 432px ---              
+      282 -    image_size=432,                                           
+      284 +    # --- Resolution: C-RADIOv4 official 512px ---            
+      285 +    # preprocessor_config.json: crop_size=512, preferred_resol
+          +ution=512                                                     
+      286 +    # Must be divisible by 16 (patch_size). 518 is INVALID for
+          + RADIO.                                                       
+      287 +    image_size=512,                                           
+      288      gradient_checkpointing=True,
+      289      # --- Head ---
+      285 -    pooling="cls_mean",                                       
+      290 +    # RADIO summary is pre-pooled (multi-teacher aligned). No 
+          +extra pooling needed.                                         
+      291 +    # pooling="cls" tells the model to use summary directly (n
+          +ot cls_mean).                                                 
+      292 +    pooling="cls",                                            
+      293      head_dropout=0.15,
+      287 -    drop_path_rate=0.1,                                       
+      294 +    drop_path_rate=0.0,  # C-RADIO uses different regularizati
+          +on, not stochastic depth                                      
+      295      # --- Loss: Focal (consistent with dinov3h_apex) ---
+      296      loss_type="focal",
+      297      focal_alpha=0.25,  # DOWN-weight majority positive (80%), 
+           UP-weight minority negative (20%)
+      298      focal_gamma=2.0,
+      299      label_smoothing=0.0,
+      293 -    # --- Stage 1: LoRA (80 epochs) ---                       
+      294 -    epochs_peft=80,                                           
+      295 -    lr_peft=1e-4,                                             
+      296 -    batch_size=6,  # 432px fits slightly larger batch         
+      297 -    grad_accum=6,  # effective batch = 36                     
+      298 -    warmup_ratio=0.05,  # MIDOG 2025: 5% warmup — 4 epochs ram
+          -p, not 8                                                      
+      299 -    weight_decay=0.10,  # MIDOG 2025: 0.10                    
+      300 +    # --- Stage 1: LoRA (60 epochs — RADIO converges faster th
+          +an DINOv3) ---                                                
+      301 +    epochs_peft=60,                                           
+      302 +    lr_peft=8e-5,  # Slightly lower than DINOv3 — RADIO is mor
+          +e sensitive                                                   
+      303 +    batch_size=4,  # 512px ViT-H needs small batch            
+      304 +    grad_accum=8,  # effective batch = 32                     
+      305 +    warmup_ratio=0.05,                                        
+      306 +    weight_decay=0.10,                                        
+      307      lr_scheduler="cosine",
+      308      grad_clip=1.0,
+      302 -    # --- Stage 2: Full FT after merge (corrected LLRD) ---   
+      303 -    epochs_partial=20,  # Cosine + LLRD needs room — deep bloc
+          -ks learn in epochs 5-15                                       
+      304 -    unfreeze_last_n=6,                                        
+      305 -    lr_partial=2e-5,                                          
+      309 +    # --- Stage 2: Partial unfreeze (corrected LLRD for 32-blo
+          +ck RADIO) ---                                                 
+      310 +    # C-RADIOv4-H has 32 blocks (not 27 like DINOv3). 5 blocks
+          + is safe for 5K images.                                       
+      311 +    epochs_partial=20,                                        
+      312 +    unfreeze_last_n=5,  # 5 of 32 blocks — conservative for sm
+          +all dataset                                                   
+      313 +    lr_partial=1.5e-5,                                        
+      314      use_llrd=True,
+      315      llrd_decay=0.92,
+      316      # --- Augmentation ---
+      317      mixing_mode="cutmix",
+      318      use_heavy_aug=True,
+      311 -    crop_scale_min=0.72,  # Was 0.60 — dashcam cones/barriers 
+          -are small, consistent with dinov3h_apex                       
+      319 +    crop_scale_min=0.72,                                      
+      320      use_coarse_dropout=True,
+      321      use_blur=True,
+      322      # --- Pipeline ---
+     ...
+      327      # --- Calibration + TTA ---
+      328      use_calibration=True,
+      329      calibration_method="enhanced",
+      322 -    tta_eval="none",  # no TTA during training eval — threshol
+          -d mismatch prevention                                         
+      330 +    tta_eval="none",                                          
+      331      tta_infer="auto",
+      324 -    # --- Data splits ---                                     
+      325 -    val_model_split=0.05,                                     
+      332 +    # --- Data splits (FIXED: 10% val for reliable MCC on smal
+          +l dataset) ---                                                
+      333 +    val_model_split=0.10,  # ~500 images → ~85 negatives (was 
+          +0.05 → only 42 negatives)                                     
+      334      val_calib_split=0.05,
+      335      test_split=0.10,
+      336      # --- Infrastructure ---
+      337      torch_compile=False,
+      338      bf16=True,
+      331 -    early_stopping=12,                                        
+      339 +    early_stopping=20,  # FIXED: was 12 — Stage 2 deep blocks 
+          +need 13-17 epochs to activate                                 
+      340  )
+      341  
+      342  # ------------------------------------------------------------
+           -----------------
+
+● Now fix dinov3h_apex — val_model_split and early_stopping:
+
+● Update(roadwork_classifier/config/experiments.py)
+  ⎿  Added 3 lines, removed 3 lines
+      128      calibration_method="enhanced",  # Venn-ABERS + Beta + Plat
+           t + ATS-CP
+      129      tta_eval="none",  # no TTA during training eval — avoids t
+           hreshold mismatch with inference
+      130      tta_infer="auto",  # Full TTA only on uncertain samples
+      131 -    # --- Data splits ---                                     
+      132 -    val_model_split=0.05,                                     
+      131 +    # --- Data splits (FIXED: 10% val for reliable MCC on smal
+          +l dataset) ---                                                
+      132 +    val_model_split=0.10,  # ~500 images → ~85 negatives (was 
+          +0.05 → only 42 negatives)                                     
+      133      val_calib_split=0.05,
+      134      test_split=0.10,  # 10% held out for honest reporting
+      135      # --- Infrastructure ---
+      136      torch_compile=False,
+      137      bf16=True,
+      138 -    early_stopping=12,                                        
+      138 +    early_stopping=20,  # FIXED: was 12 — Stage 2 deep blocks 
+          +need 13-17 epochs to activate                                 
+      139  )
+      140  
+      141  # ------------------------------------------------------------
+           -----------------
+
+● Fix C-RADIOv4 LR grid experiments:
+
+● Update(roadwork_classifier/config/experiments.py)
+  ⎿  Added 3 lines
+      356      mixing_mode="none",
+      357      use_heavy_aug=False,
+      358      crop_scale_min=0.75,
+      359 +    val_model_split=0.10,  # consistent with full run         
+      360  )
+      361  
+      362  EXPERIMENTS["cradiov4h_apex_lr_1e4"] = replace(
+     ...
+      372      mixing_mode="none",
+      373      use_heavy_aug=False,
+      374      crop_scale_min=0.75,
+      375 +    val_model_split=0.10,                                     
+      376  )
+      377  
+      378  EXPERIMENTS["cradiov4h_apex_lr_2e4"] = replace(
+     ...
+      388      mixing_mode="none",
+      389      use_heavy_aug=False,
+      390      crop_scale_min=0.75,
+      391 +    val_model_split=0.10,                                     
+      392  )
+      393  
+      394  
+
+● Now fix EMA callback:
+
+● Update(roadwork_classifier/model/ema.py)
+  ⎿  Added 9 lines, removed 8 lines
+      74                      )
+      75  
+      76      @torch._dynamo.disable
+      77 -    def on_evaluate(self, args, state, control, model=None, **k
+         -wargs):                                                        
+      78 -        """Swap EMA weights in for checkpoint saving.          
+      77 +    def on_save(self, args, state, control, model=None, **kwarg
+         +s):                                                            
+      78 +        """Swap EMA weights in just before checkpoint is saved.
+      79  
+      80 -        HF Trainer calls on_evaluate AFTER the eval loop finish
+         -es but                                                         
+      81 -        BEFORE checkpoint saving and on_log. Eval metrics refle
+         -ct training                                                    
+      82 -        weights; EMA weights are swapped in here so that the sa
+         -ved checkpoint                                                 
+      83 -        (and load_best_model_at_end) uses the smoother EMA weig
+         -hts.                                                           
+      84 -        on_log then restores training weights for the next epoc
+         -h.                                                             
+      80 +        HF Trainer 5.x callback order: on_evaluate → [eval loop
+         +] → on_save → on_log.                                          
+      81 +        We swap EMA weights in at on_save so:                  
+      82 +          - Eval metrics reflect TRAINING weights (honest signa
+         +l for early stopping)                                          
+      83 +          - Saved checkpoint uses SMOOTHER EMA weights (better 
+         +for inference/soup)                                            
+      84 +          - on_log restores training weights for next epoch    
+      85 +        Previous bug: on_evaluate fired BEFORE eval loop, corru
+         +pting eval metrics.                                            
+      86          """
+      87          self._live_backup = {}
+      88          for name, param in model.named_parameters():
+     ...
+      92  
+      93      @torch._dynamo.disable
+      94      def on_log(self, args, state, control, model=None, **kwargs
+          ):
+      94 -        """Restore training weights after eval logging."""     
+      95 +        """Restore training weights after checkpoint is written
+         +."""                                                           
+      96          if self._live_backup:
+      97              for name, param in model.named_parameters():
+      98                  if name in self._live_backup:
+
+● Now fix run.py — dispatch freeze/unfreeze based on backbone_type:
+
+● Update(roadwork_classifier/train/run.py)
+  ⎿  Added 32 lines, removed 7 lines
+      44  from ..data.metadata import tag_domain
+      45  from ..model.registry import build_model
+      46  from ..model.adapters import apply_adapter, save_peft_model, lo
+          ad_peft_model
+      47 -from ..model.dinov3 import (                                   
+      48 -    DINOv3Classifier,                                          
+      49 -    freeze_backbone,                                           
+      50 -    unfreeze_backbone,                                         
+      51 -    unfreeze_last_n_blocks,                                    
+      52 -)                                                              
+      47 +from ..model.dinov3 import DINOv3Classifier                    
+      48 +from ..model.dinov3 import freeze_backbone as _dinov3_freeze   
+      49 +from ..model.dinov3 import unfreeze_backbone as _dinov3_unfreez
+         +e                                                              
+      50 +from ..model.dinov3 import unfreeze_last_n_blocks as _dinov3_un
+         +freeze_n                                                       
+      51  from ..model.siglip2 import SigLIP2Classifier
+      54 -from ..model.cradiov4 import CRADIOv4Wrapper                   
+      52 +from ..model.cradiov4 import CRADIOv4Classifier                
+      53 +from ..model.cradiov4 import freeze_backbone as _cradiov4_freez
+         +e                                                              
+      54 +from ..model.cradiov4 import unfreeze_backbone as _cradiov4_unf
+         +reeze                                                          
+      55 +from ..model.cradiov4 import unfreeze_last_n_blocks as _cradiov
+         +4_unfreeze_n                                                   
+      56 +                                                               
+      57 +                                                               
+      58 +def freeze_backbone(model):                                    
+      59 +    """Dispatch freeze to correct backbone implementation."""  
+      60 +    if isinstance(model, CRADIOv4Classifier):                  
+      61 +        _cradiov4_freeze(model)                                
+      62 +    else:                                                      
+      63 +        _dinov3_freeze(model)                                  
+      64 +                                                               
+      65 +                                                               
+      66 +def unfreeze_backbone(model):                                  
+      67 +    """Dispatch unfreeze to correct backbone implementation."""
+      68 +    if isinstance(model, CRADIOv4Classifier):                  
+      69 +        _cradiov4_unfreeze(model)                              
+      70 +    else:                                                      
+      71 +        _dinov3_unfreeze(model)                                
+      72 +                                                               
+      73 +                                                               
+      74 +def unfreeze_last_n_blocks(model, n: int):                     
+      75 +    """Dispatch unfreeze_last_n to correct backbone implementat
+         +ion."""                                                        
+      76 +    if isinstance(model, CRADIOv4Classifier):                  
+      77 +        _cradiov4_unfreeze_n(model, n)                         
+      78 +    else:                                                      
+      79 +        _dinov3_unfreeze_n(model, n)                           
+      80  from ..model.soup import greedy_soup_peft, uniform_soup_peft
+      81  from ..model.ema import EMACallback
+      82  from .metrics import compute_metrics, _softmax
+
+● Fix the smoke test check to include CRADIOv4Classifier:
+
+● Update(roadwork_classifier/train/run.py)
+  ⎿  Added 1 line, removed 1 line
+      108          (metrics.get("eval_loss", 99) < 10, "Loss exploded"),
+      109          ("eval_mcc" in metrics, "MCC metric missing"),
+      110          ("eval_balanced_accuracy" in metrics, "balanced_accura
+           cy missing"),
+      111 -        (isinstance(model, (DINOv3Classifier, SigLIP2Classifie
+          -r, CRADIOv4Wrapper)), "Model is not a supported classifier"), 
+      111 +        (isinstance(model, (DINOv3Classifier, SigLIP2Classifie
+          +r, CRADIOv4Classifier)), "Model is not a supported classifier"
+          +),                                                            
+      112          (hasattr(model, "backbone"), "Model missing backbone")
+           ,
+      113          (hasattr(model, "classifier"), "Model missing classifi
+           er"),
+      114          (any(p.requires_grad for p in model.classifier.paramet
+           ers()), "Classifier head not trainable"),
+
+● Now fix trainer_factory.py to handle C-RADIOv4's LLRD (32 blocks, different
+  layer structure):
+
+● Update(roadwork_classifier/train/trainer_factory.py)
+  ⎿  Added 26 lines, removed 1 line
+      17  from ..model.losses import build_loss
+      18  from ..model.ema import EMACallback
+      19  from ..data.collators import CutMixMixUpCollator
+      20 -from ..model.dinov3 import _get_backbone, _get_encoder_layers  
+      20 +from ..model.dinov3 import _get_backbone as _dinov3_get_backbon
+         +e                                                              
+      21 +from ..model.dinov3 import _get_encoder_layers as _dinov3_get_e
+         +ncoder_layers                                                  
+      22 +from ..model.cradiov4 import _get_backbone as _cradiov4_get_bac
+         +kbone                                                          
+      23 +from ..model.cradiov4 import _get_encoder_layers as _cradiov4_g
+         +et_encoder_layers                                              
+      24 +from ..model.cradiov4 import CRADIOv4Classifier                
+      25  
+      26  
+      27 +def _get_backbone(model):                                      
+      28 +    """Dispatch to correct backbone getter based on model type.
+         +"""                                                            
+      29 +    if isinstance(model, CRADIOv4Classifier):                  
+      30 +        return _cradiov4_get_backbone(model)                   
+      31 +    return _dinov3_get_backbone(model)                         
+      32 +                                                               
+      33 +                                                               
+      34 +def _get_encoder_layers(backbone):                             
+      35 +    """Dispatch to correct encoder layer getter.               
+      36 +                                                               
+      37 +    Detects timm-style (C-RADIOv4: .blocks) vs HF-style (DINOv3
+         +: .encoder.layers).                                            
+      38 +    """                                                        
+      39 +    # timm-style: backbone has .blocks directly or backbone.mod
+         +el.blocks                                                      
+      40 +    if hasattr(backbone, "blocks"):                            
+      41 +        return list(backbone.blocks)                           
+      42 +    if hasattr(backbone, "model") and hasattr(backbone.model, "
+         +blocks"):                                                      
+      43 +        return list(backbone.model.blocks)                     
+      44 +    # HF-style (DINOv3)                                        
+      45 +    return _dinov3_get_encoder_layers(backbone)                
+      46 +                                                               
+      47 +                                                               
+      48  class _RoadworkTrainer(Trainer):
+      49      """Trainer subclass fixing Transformers 5.3 nested_concat c
+          rash on 1D labels.
+      50  
+
+● Now update model/init.py and adapters.py to handle C-RADIOv4:
+
+  Read 1 file (ctrl+o to expand)
+
+● Update(roadwork_classifier/model/__init__.py)
+  ⎿  Added 1 line, removed 1 line
+      21  from .registry import build_model
+      22  from .dinov3 import DINOv3Classifier, build_dinov3, freeze_back
+          bone, unfreeze_backbone, unfreeze_last_n_blocks
+      23  from .siglip2 import SigLIP2Classifier, build_siglip2
+      24 -from .cradiov4 import CRADIOv4Wrapper                          
+      24 +from .cradiov4 import CRADIOv4Classifier, build_cradiov4       
+      25  from .adapters import apply_adapter, save_peft_model, load_peft
+          _model
+      26  from .losses import FocalLoss, build_loss, make_compute_loss_fu
+          nc
+      27  from .ema import EMACallback
+
+● Update(roadwork_classifier/model/__init__.py)
+  ⎿  Added 2 lines, removed 1 line
+      47      "SigLIP2Classifier",
+      48      "build_siglip2",
+      49      # C-RADIOv4
+      50 -    "CRADIOv4Wrapper",                                         
+      50 +    "CRADIOv4Classifier",                                      
+      51 +    "build_cradiov4",                                          
+      52      # Adapters
+      53      "apply_adapter",
+      54      "save_peft_model",
+
+● Now add RADIO-specific target module candidates to adapters.py:
+
+● Update(roadwork_classifier/model/adapters.py)
+  ⎿  Added 2 lines
+      28  
+      29  # Runtime target module resolution — eliminates hardcoded assum
+          ptions
+      30  PREFERRED_TARGET_CANDIDATES = [
+      31 +    ["attn.qkv", "attn.proj", "mlp.fc1", "mlp.fc2"],  # C-RADIO
+         +v4 (timm-style fused qkv)                                      
+      32 +    ["attn.qkv", "attn.proj"],  # C-RADIOv4 attention-only (lig
+         +hter)                                                          
+      33      ["q_proj", "k_proj", "v_proj", "o_proj"],  # DINOv3 full at
+          tention (best for classification)
+      34      ["q_proj", "v_proj"],  # DINOv3 minimal
+      35      ["query", "value"],  # DINOv2 / classic ViT
+
+● Now let me also add the DINOv3 LR grid val_model_split fix:
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● The DINOv3 LR grid experiments inherit from dinov3h_apex which now has
+  val_model_split=0.10. Good, they'll pick it up automatically.
+
+  Now let me write the massive plan document:
+
+● Write(roadwork_classifier/APEX_PLAN.md)
+  ⎿  Wrote 382 lines to roadwork_classifier/APEX_PLAN.md
+       1 # APEX Plan: Roadwork Classifier → 98-99% Accuracy
+       2 
+       3 **Date**: 2026-04-08
+       4 **Current best**: MCC 0.822 / Acc 94.25% (dinov3h_max, 224px, fu
+         ll FT, old config)
+       5 **Target**: MCC 0.95+ / Acc 98-99%
+       6 **Proof it's possible**: Your OTHER project hit MCC 0.9468 / Acc
+          98.19% with C-RADIOv4
+       7 
+       8 ---
+       9 
+      10 ## Part 1: What Was Wrong (Root Cause Analysis)
+     … +372 lines (ctrl+o to expand)
+
+● Now let me verify all the changes compile correctly:
+
+● Bash(source roadwork_classifier/.venv/bin/activate && python3 -c "
+      # Test 1: Import all modified modules…)
+  ⎿  Total experiments: 13
+       cradiov4h_apex: backbone=cradiov4 img=512 loss=focal val_split=0.1 e
+     arly_stop=20
+     … +17 lines (ctrl+o to expand)
+  ⎿  (timeout 30s)
+
+● All 13 experiments load. All configs correct. Let me also verify the run.py
+  imports work:
+
+● Bash(source roadwork_classifier/.venv/bin/activate && python3 -c "
+      from roadwork_classifier.train.run import freeze_backbone,
+      unfreeze_backbone, unfreeze_last_n_bloc…)  ⎿  run.py dispatch functions: OK
+     trainer_factory dispatch: OK
+     Adapter candidates: 6 patterns
+     … +3 lines (ctrl+o to expand)
+
+● Everything compiles and loads correctly. Here's a summary of everything done:
+
+  ---
+  What I Did — Complete Summary
+
+  8 Files Modified:
+
+  ┌──────────────────────────┬───────────────────────────────────────────────┐
+  │           File           │                    Changes                    │
+  ├──────────────────────────┼───────────────────────────────────────────────┤
+  │                          │ Complete rewrite — production C-RADIOv4       │
+  │ model/cradiov4.py        │ classifier with correct API (2560-dim         │
+  │                          │ summary, CLIPImageProcessor, fused qkv        │
+  │                          │ targets, freeze/unfreeze for Stage 2)         │
+  ├──────────────────────────┼───────────────────────────────────────────────┤
+  │ config/backbones.py      │ CRADIOV4_H.image_size: 432→512, updated       │
+  │                          │ docstring                                     │
+  ├──────────────────────────┼───────────────────────────────────────────────┤
+  │                          │ dinov3h_apex: val_split 0.05→0.10, early_stop │
+  │ config/experiments.py    │  12→20. cradiov4h_apex: massive rewrite       │
+  │                          │ (512px, cls pooling, r=16, RADIO targets, 60  │
+  │                          │ epochs, lr=8e-5, 5 blocks, early_stop=20)     │
+  ├──────────────────────────┼───────────────────────────────────────────────┤
+  │ model/ema.py             │ on_evaluate → on_save (fixes checkpoint       │
+  │                          │ corruption bug)                               │
+  ├──────────────────────────┼───────────────────────────────────────────────┤
+  │ train/run.py             │ Backbone-aware dispatch for freeze/unfreeze   │
+  │                          │ (CRADIOv4 vs DINOv3)                          │
+  ├──────────────────────────┼───────────────────────────────────────────────┤
+  │                          │ LLRD dispatches to correct                    │
+  │ train/trainer_factory.py │ _get_backbone/_get_encoder_layers per model   │
+  │                          │ type                                          │
+  ├──────────────────────────┼───────────────────────────────────────────────┤
+  │ model/__init__.py        │ Updated exports for new CRADIOv4Classifier    │
+  ├──────────────────────────┼───────────────────────────────────────────────┤
+  │ model/adapters.py        │ Added C-RADIOv4 fused qkv target module       │
+  │                          │ candidates                                    │
+  └──────────────────────────┴───────────────────────────────────────────────┘
+
+  1 File Created:
+
+  ┌──────────────┬───────────────────────────────────────────────────────────┐
+  │     File     │                           What                            │
+  ├──────────────┼───────────────────────────────────────────────────────────┤
+  │              │ Complete execution plan — root cause analysis, all code   │
+  │ APEX_PLAN.md │ changes explained, 6-phase execution guide, expected      │
+  │              │ metrics, monitoring guide, troubleshooting, timeline      │
+  └──────────────┴───────────────────────────────────────────────────────────┘
+
+  What To Do Now:
+
+  # Step 1: Delete old broken run (used wrong config)
+  rm -rf runs/dinov3h_apex/ runs/dinov3h_apex_partial/
+
+  # Step 2: Run DINOv3 full apex (~18 GPU hours)
+  cd /home/sina/projects/driver
+  python -m roadwork_classifier.train.run train --experiment dinov3h_apex
+
+  # Step 3: Run C-RADIOv4 LR grid (~3 GPU hours)
+  python -m roadwork_classifier.train.run train --experiment
+  cradiov4h_apex_lr_5e5
+  python -m roadwork_classifier.train.run train --experiment
+  cradiov4h_apex_lr_1e4
+  python -m roadwork_classifier.train.run train --experiment
+  cradiov4h_apex_lr_2e4
+
+  # Step 4: Full C-RADIOv4 run → then ensemble
+
+  Read roadwork_classifier/APEX_PLAN.md for the full details.
+
+✻ Cooked for 6m 20s

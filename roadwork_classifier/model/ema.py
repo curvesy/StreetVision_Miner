@@ -74,14 +74,15 @@ class EMACallback(TrainerCallback):
                     )
 
     @torch._dynamo.disable
-    def on_evaluate(self, args, state, control, model=None, **kwargs):
-        """Swap EMA weights in for checkpoint saving.
+    def on_save(self, args, state, control, model=None, **kwargs):
+        """Swap EMA weights in just before checkpoint is saved.
 
-        HF Trainer calls on_evaluate AFTER the eval loop finishes but
-        BEFORE checkpoint saving and on_log. Eval metrics reflect training
-        weights; EMA weights are swapped in here so that the saved checkpoint
-        (and load_best_model_at_end) uses the smoother EMA weights.
-        on_log then restores training weights for the next epoch.
+        HF Trainer 5.x callback order: on_evaluate → [eval loop] → on_save → on_log.
+        We swap EMA weights in at on_save so:
+          - Eval metrics reflect TRAINING weights (honest signal for early stopping)
+          - Saved checkpoint uses SMOOTHER EMA weights (better for inference/soup)
+          - on_log restores training weights for next epoch
+        Previous bug: on_evaluate fired BEFORE eval loop, corrupting eval metrics.
         """
         self._live_backup = {}
         for name, param in model.named_parameters():
@@ -91,7 +92,7 @@ class EMACallback(TrainerCallback):
 
     @torch._dynamo.disable
     def on_log(self, args, state, control, model=None, **kwargs):
-        """Restore training weights after eval logging."""
+        """Restore training weights after checkpoint is written."""
         if self._live_backup:
             for name, param in model.named_parameters():
                 if name in self._live_backup:

@@ -44,14 +44,39 @@ from ..data.transforms import build_train_transform, build_eval_transform, make_
 from ..data.metadata import tag_domain
 from ..model.registry import build_model
 from ..model.adapters import apply_adapter, save_peft_model, load_peft_model
-from ..model.dinov3 import (
-    DINOv3Classifier,
-    freeze_backbone,
-    unfreeze_backbone,
-    unfreeze_last_n_blocks,
-)
+from ..model.dinov3 import DINOv3Classifier
+from ..model.dinov3 import freeze_backbone as _dinov3_freeze
+from ..model.dinov3 import unfreeze_backbone as _dinov3_unfreeze
+from ..model.dinov3 import unfreeze_last_n_blocks as _dinov3_unfreeze_n
 from ..model.siglip2 import SigLIP2Classifier
-from ..model.cradiov4 import CRADIOv4Wrapper
+from ..model.cradiov4 import CRADIOv4Classifier
+from ..model.cradiov4 import freeze_backbone as _cradiov4_freeze
+from ..model.cradiov4 import unfreeze_backbone as _cradiov4_unfreeze
+from ..model.cradiov4 import unfreeze_last_n_blocks as _cradiov4_unfreeze_n
+
+
+def freeze_backbone(model):
+    """Dispatch freeze to correct backbone implementation."""
+    if isinstance(model, CRADIOv4Classifier):
+        _cradiov4_freeze(model)
+    else:
+        _dinov3_freeze(model)
+
+
+def unfreeze_backbone(model):
+    """Dispatch unfreeze to correct backbone implementation."""
+    if isinstance(model, CRADIOv4Classifier):
+        _cradiov4_unfreeze(model)
+    else:
+        _dinov3_unfreeze(model)
+
+
+def unfreeze_last_n_blocks(model, n: int):
+    """Dispatch unfreeze_last_n to correct backbone implementation."""
+    if isinstance(model, CRADIOv4Classifier):
+        _cradiov4_unfreeze_n(model, n)
+    else:
+        _dinov3_unfreeze_n(model, n)
 from ..model.soup import greedy_soup_peft, uniform_soup_peft
 from ..model.ema import EMACallback
 from .metrics import compute_metrics, _softmax
@@ -83,7 +108,7 @@ def _check_smoke_passed(metrics: dict, config: TrainConfig, model) -> bool:
         (metrics.get("eval_loss", 99) < 10, "Loss exploded"),
         ("eval_mcc" in metrics, "MCC metric missing"),
         ("eval_balanced_accuracy" in metrics, "balanced_accuracy missing"),
-        (isinstance(model, (DINOv3Classifier, SigLIP2Classifier, CRADIOv4Wrapper)), "Model is not a supported classifier"),
+        (isinstance(model, (DINOv3Classifier, SigLIP2Classifier, CRADIOv4Classifier)), "Model is not a supported classifier"),
         (hasattr(model, "backbone"), "Model missing backbone"),
         (hasattr(model, "classifier"), "Model missing classifier"),
         (any(p.requires_grad for p in model.classifier.parameters()), "Classifier head not trainable"),

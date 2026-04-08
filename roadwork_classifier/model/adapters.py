@@ -28,6 +28,8 @@ if TYPE_CHECKING:
 
 # Runtime target module resolution — eliminates hardcoded assumptions
 PREFERRED_TARGET_CANDIDATES = [
+    ["attn.qkv", "attn.proj", "mlp.fc1", "mlp.fc2"],  # C-RADIOv4 (timm-style fused qkv)
+    ["attn.qkv", "attn.proj"],  # C-RADIOv4 attention-only (lighter)
     ["q_proj", "k_proj", "v_proj", "o_proj"],  # DINOv3 full attention (best for classification)
     ["q_proj", "v_proj"],  # DINOv3 minimal
     ["query", "value"],  # DINOv2 / classic ViT

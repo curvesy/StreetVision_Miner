@@ -17,7 +17,32 @@ from transformers import Trainer, TrainingArguments, EarlyStoppingCallback, Trai
 from ..model.losses import build_loss
 from ..model.ema import EMACallback
 from ..data.collators import CutMixMixUpCollator
-from ..model.dinov3 import _get_backbone, _get_encoder_layers
+from ..model.dinov3 import _get_backbone as _dinov3_get_backbone
+from ..model.dinov3 import _get_encoder_layers as _dinov3_get_encoder_layers
+from ..model.cradiov4 import _get_backbone as _cradiov4_get_backbone
+from ..model.cradiov4 import _get_encoder_layers as _cradiov4_get_encoder_layers
+from ..model.cradiov4 import CRADIOv4Classifier
+
+
+def _get_backbone(model):
+    """Dispatch to correct backbone getter based on model type."""
+    if isinstance(model, CRADIOv4Classifier):
+        return _cradiov4_get_backbone(model)
+    return _dinov3_get_backbone(model)
+
+
+def _get_encoder_layers(backbone):
+    """Dispatch to correct encoder layer getter.
+
+    Detects timm-style (C-RADIOv4: .blocks) vs HF-style (DINOv3: .encoder.layers).
+    """
+    # timm-style: backbone has .blocks directly or backbone.model.blocks
+    if hasattr(backbone, "blocks"):
+        return list(backbone.blocks)
+    if hasattr(backbone, "model") and hasattr(backbone.model, "blocks"):
+        return list(backbone.model.blocks)
+    # HF-style (DINOv3)
+    return _dinov3_get_encoder_layers(backbone)
 
 
 class _RoadworkTrainer(Trainer):

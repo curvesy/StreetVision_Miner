@@ -128,14 +128,14 @@ EXPERIMENTS["dinov3h_apex"] = replace(
     calibration_method="enhanced",  # Venn-ABERS + Beta + Platt + ATS-CP
     tta_eval="none",  # no TTA during training eval — avoids threshold mismatch with inference
     tta_infer="auto",  # Full TTA only on uncertain samples
-    # --- Data splits ---
-    val_model_split=0.05,
+    # --- Data splits (FIXED: 10% val for reliable MCC on small dataset) ---
+    val_model_split=0.10,  # ~500 images → ~85 negatives (was 0.05 → only 42 negatives)
     val_calib_split=0.05,
     test_split=0.10,  # 10% held out for honest reporting
     # --- Infrastructure ---
     torch_compile=False,
     bf16=True,
-    early_stopping=12,
+    early_stopping=20,  # FIXED: was 12 — Stage 2 deep blocks need 13-17 epochs to activate
 )
 
 # -----------------------------------------------------------------------------
@@ -270,45 +270,53 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     CRADIOV4_H,
     run_name="cradiov4h_apex",
     local_data_dir="clean_dataset",
-    # --- PEFT: Same r64 all-linear + EVA strategy ---
+    # --- PEFT: LoRA r=16 on RADIO-specific targets ---
+    # C-RADIOv4-H has fused qkv (not separate q/k/v_proj).
+    # r=16 is better than r=64 for 5K images — less overfitting risk.
+    # Astrophysics AM-RADIO study: LoRA gets 80% of full FT gain at 5% params.
     adapter_method="lora",
-    lora_r=64,
-    lora_alpha=128,
-    lora_dropout=0.05,
-    target_modules="all-linear",
+    lora_r=16,
+    lora_alpha=32,  # 2x rank (standard)
+    lora_dropout=0.1,  # Higher dropout for small dataset
+    target_modules=["attn.qkv", "attn.proj", "mlp.fc1", "mlp.fc2"],  # RADIO-specific fused targets
     use_rslora=True,
     init_lora_weights="eva",
-    # --- Resolution: C-RADIOv4 native 432px ---
-    image_size=432,
+    # --- Resolution: C-RADIOv4 official 512px ---
+    # preprocessor_config.json: crop_size=512, preferred_resolution=512
+    # Must be divisible by 16 (patch_size). 518 is INVALID for RADIO.
+    image_size=512,
     gradient_checkpointing=True,
     # --- Head ---
-    pooling="cls_mean",
+    # RADIO summary is pre-pooled (multi-teacher aligned). No extra pooling needed.
+    # pooling="cls" tells the model to use summary directly (not cls_mean).
+    pooling="cls",
     head_dropout=0.15,
-    drop_path_rate=0.1,
+    drop_path_rate=0.0,  # C-RADIO uses different regularization, not stochastic depth
     # --- Loss: Focal (consistent with dinov3h_apex) ---
     loss_type="focal",
     focal_alpha=0.25,  # DOWN-weight majority positive (80%), UP-weight minority negative (20%)
     focal_gamma=2.0,
     label_smoothing=0.0,
-    # --- Stage 1: LoRA (80 epochs) ---
-    epochs_peft=80,
-    lr_peft=1e-4,
-    batch_size=6,  # 432px fits slightly larger batch
-    grad_accum=6,  # effective batch = 36
-    warmup_ratio=0.05,  # MIDOG 2025: 5% warmup — 4 epochs ramp, not 8
-    weight_decay=0.10,  # MIDOG 2025: 0.10
+    # --- Stage 1: LoRA (60 epochs — RADIO converges faster than DINOv3) ---
+    epochs_peft=60,
+    lr_peft=8e-5,  # Slightly lower than DINOv3 — RADIO is more sensitive
+    batch_size=4,  # 512px ViT-H needs small batch
+    grad_accum=8,  # effective batch = 32
+    warmup_ratio=0.05,
+    weight_decay=0.10,
     lr_scheduler="cosine",
     grad_clip=1.0,
-    # --- Stage 2: Full FT after merge (corrected LLRD) ---
-    epochs_partial=20,  # Cosine + LLRD needs room — deep blocks learn in epochs 5-15
-    unfreeze_last_n=6,
-    lr_partial=2e-5,
+    # --- Stage 2: Partial unfreeze (corrected LLRD for 32-block RADIO) ---
+    # C-RADIOv4-H has 32 blocks (not 27 like DINOv3). 5 blocks is safe for 5K images.
+    epochs_partial=20,
+    unfreeze_last_n=5,  # 5 of 32 blocks — conservative for small dataset
+    lr_partial=1.5e-5,
     use_llrd=True,
     llrd_decay=0.92,
     # --- Augmentation ---
     mixing_mode="cutmix",
     use_heavy_aug=True,
-    crop_scale_min=0.72,  # Was 0.60 — dashcam cones/barriers are small, consistent with dinov3h_apex
+    crop_scale_min=0.72,
     use_coarse_dropout=True,
     use_blur=True,
     # --- Pipeline ---
@@ -319,16 +327,16 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     # --- Calibration + TTA ---
     use_calibration=True,
     calibration_method="enhanced",
-    tta_eval="none",  # no TTA during training eval — threshold mismatch prevention
+    tta_eval="none",
     tta_infer="auto",
-    # --- Data splits ---
-    val_model_split=0.05,
+    # --- Data splits (FIXED: 10% val for reliable MCC on small dataset) ---
+    val_model_split=0.10,  # ~500 images → ~85 negatives (was 0.05 → only 42 negatives)
     val_calib_split=0.05,
     test_split=0.10,
     # --- Infrastructure ---
     torch_compile=False,
     bf16=True,
-    early_stopping=12,
+    early_stopping=20,  # FIXED: was 12 — Stage 2 deep blocks need 13-17 epochs to activate
 )
 
 # -----------------------------------------------------------------------------
@@ -348,6 +356,7 @@ EXPERIMENTS["cradiov4h_apex_lr_5e5"] = replace(
     mixing_mode="none",
     use_heavy_aug=False,
     crop_scale_min=0.75,
+    val_model_split=0.10,  # consistent with full run
 )
 
 EXPERIMENTS["cradiov4h_apex_lr_1e4"] = replace(
@@ -363,6 +372,7 @@ EXPERIMENTS["cradiov4h_apex_lr_1e4"] = replace(
     mixing_mode="none",
     use_heavy_aug=False,
     crop_scale_min=0.75,
+    val_model_split=0.10,
 )
 
 EXPERIMENTS["cradiov4h_apex_lr_2e4"] = replace(
@@ -378,6 +388,7 @@ EXPERIMENTS["cradiov4h_apex_lr_2e4"] = replace(
     mixing_mode="none",
     use_heavy_aug=False,
     crop_scale_min=0.75,
+    val_model_split=0.10,
 )
 
 
