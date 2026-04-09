@@ -31,7 +31,7 @@ from typing import Any, Literal, Optional, Union
 
 
 # Valid choices for enumerated fields
-ADAPTER_METHODS = {"lora", "dora", "none"}
+ADAPTER_METHODS = {"lora", "dora", "delora", "none"}
 BACKBONE_TYPES = {"dinov3", "cradiov4", "siglip2"}
 LOSS_TYPES = {"focal", "asl", "ce", "weighted_ce", "poly"}
 POOLING_TYPES = {"cls", "mean", "cls_mean"}
@@ -40,6 +40,8 @@ SOUP_STRATEGIES = {"none", "uniform", "greedy"}
 TTA_MODES = ["off", "light", "full", "auto"]
 CALIBRATION_METHODS = ["domain_aware", "enhanced", "temperature", "none"]
 LR_SCHEDULERS = ["cosine", "linear", "constant", "polynomial"]
+CRADIO_FEATURE_MODES = {"blended", "siglip2", "dual"}
+CRADIO_LOAD_BACKENDS = {"auto", "hf", "torchhub"}
 
 
 @dataclass(frozen=False)
@@ -121,6 +123,37 @@ class TrainConfig:
             "mean: Mean of patch tokens (skip CLS + 4 registers). "
             "cls_mean: Concat CLS + mean (2x hidden_size).",
             "choices": list(POOLING_TYPES),
+        },
+    )
+
+    cradio_feature_mode: Literal["blended", "siglip2", "dual"] = field(
+        default="blended",
+        metadata={
+            "doc": "C-RADIOv4 feature extraction mode. blended: default RADIO summary. "
+            "siglip2: SigLIP2-g adaptor summary. dual: SigLIP2-g + DINOv3 adaptor summaries concatenated.",
+            "choices": list(CRADIO_FEATURE_MODES),
+        },
+    )
+
+    cradio_load_backend: Literal["auto", "hf", "torchhub"] = field(
+        default="auto",
+        metadata={
+            "doc": "C-RADIOv4 load backend. auto tries HF adaptor loading first, then TorchHub, then blended HF.",
+            "choices": list(CRADIO_LOAD_BACKENDS),
+        },
+    )
+
+    aspect_preserve: bool = field(
+        default=False,
+        metadata={
+            "doc": "Use rectangular preprocessing instead of square crop. Intended for C-RADIOv4 dashcam 16:9 runs."
+        },
+    )
+
+    image_width: Optional[int] = field(
+        default=None,
+        metadata={
+            "doc": "Target width when aspect_preserve=True. None auto-calculates a 16:9 width rounded to /16."
         },
     )
 
@@ -334,6 +367,14 @@ class TrainConfig:
         metadata={
             "doc": "Learning rate for Stage 1 PEFT training. MIDOG 2025 winner setting.",
             "valid_range": (1e-8, 1.0),
+        },
+    )
+
+    lr_head_multiplier: float = field(
+        default=1.0,
+        metadata={
+            "doc": "Stage 1 PEFT classifier/head LR multiplier. Head LR = lr_peft * lr_head_multiplier.",
+            "valid_range": (0.0, 100.0),
         },
     )
 
@@ -640,7 +681,7 @@ class TrainConfig:
             warnings_list.append(f"Stage 2 LR ({self.lr_partial}) should be < Stage 1 LR ({self.lr_peft})")
 
         # Validate LoRA configuration
-        if self.adapter_method in ("lora", "dora"):
+        if self.adapter_method in ("lora", "dora") and not self.use_rslora:
             if self.lora_alpha < self.lora_r:
                 warnings_list.append(
                     f"lora_alpha ({self.lora_alpha}) < lora_r ({self.lora_r}) - "
@@ -654,6 +695,28 @@ class TrainConfig:
                     f"target_modules '{self.target_modules}' not recognized. "
                     "Use 'auto', 'all-linear', or list of module names"
                 )
+
+        # Validate C-RADIOv4-specific controls.
+        if self.cradio_feature_mode not in CRADIO_FEATURE_MODES:
+            errors.append(
+                f"cradio_feature_mode='{self.cradio_feature_mode}' not recognized. "
+                f"Use one of {sorted(CRADIO_FEATURE_MODES)}"
+            )
+        if self.cradio_load_backend not in CRADIO_LOAD_BACKENDS:
+            errors.append(
+                f"cradio_load_backend='{self.cradio_load_backend}' not recognized. "
+                f"Use one of {sorted(CRADIO_LOAD_BACKENDS)}"
+            )
+        if self.backbone_type != "cradiov4" and (
+            self.cradio_feature_mode != "blended" or self.cradio_load_backend != "auto"
+        ):
+            errors.append("cradio_feature_mode/cradio_load_backend overrides are only valid for backbone_type='cradiov4'")
+        if self.image_width is not None and self.image_width % 16 != 0:
+            errors.append(f"image_width={self.image_width} must be divisible by 16")
+        if self.aspect_preserve and self.backbone_type not in ("cradiov4", "siglip2"):
+            warnings_list.append("aspect_preserve is intended for C-RADIOv4/SigLIP2; DINOv3 will ignore it")
+        if self.lr_head_multiplier <= 0:
+            errors.append("lr_head_multiplier must be > 0")
 
         # Validate required fields
         if not self.run_name or not self.run_name.strip():

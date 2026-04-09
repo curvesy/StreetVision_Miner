@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from .backbones import CRADIOV4_H, DINOV3_H16
+from .backbones import CRADIOV4_H, DINOV3_H16, SIGLIP2_SO400M
 from .base import TrainConfig
 
 # =============================================================================
@@ -73,7 +73,7 @@ EXPERIMENTS["dinov3h_apex"] = replace(
     lora_alpha=128,  # 2x rank (standard)
     lora_dropout=0.05,
     target_modules="all-linear",  # ALL linear layers, not just attention
-    use_rslora=True,  # Essential at r>=16, critical at r=64
+    use_rslora=False,  # Plan 001: standard scaling 128/64=2.0; RSLoRA over-amplifies this small-data run
     init_lora_weights="eva",  # Data-driven SVD init (~80sec overhead, faster convergence)
     # --- Resolution: DINOv3 native 518px ---
     # 1050 tokens vs 196 at 224px = 5.4x more spatial information
@@ -279,13 +279,16 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     lora_alpha=32,  # 2x rank (standard)
     lora_dropout=0.1,  # Higher dropout for small dataset
     target_modules=["attn.qkv", "attn.proj", "mlp.fc1", "mlp.fc2"],  # RADIO-specific fused targets
-    use_rslora=True,
-    init_lora_weights="eva",
+    use_rslora=False,
+    init_lora_weights="pissa_niter_16",
     # --- Resolution: C-RADIOv4 official 512px ---
     # preprocessor_config.json: crop_size=512, preferred_resolution=512
     # Must be divisible by 16 (patch_size). 518 is INVALID for RADIO.
     image_size=512,
     gradient_checkpointing=True,
+    cradio_feature_mode="dual",
+    cradio_load_backend="auto",
+    lr_head_multiplier=3.0,
     # --- Head ---
     # RADIO summary is pre-pooled (multi-teacher aligned). No extra pooling needed.
     # pooling="cls" tells the model to use summary directly (not cls_mean).
@@ -359,6 +362,22 @@ EXPERIMENTS["cradiov4h_apex_lr_5e5"] = replace(
     val_model_split=0.10,  # consistent with full run
 )
 
+EXPERIMENTS["cradiov4h_apex_lr_2e5"] = replace(
+    EXPERIMENTS["cradiov4h_apex"],
+    run_name="cradiov4h_apex_lr_2e5",
+    lr_peft=2e-5,
+    epochs_peft=10,
+    epochs_partial=0,
+    save_top_k=2,
+    early_stopping=0,
+    soup_strategy="none",
+    init_lora_weights="pissa_niter_16",
+    mixing_mode="none",
+    use_heavy_aug=False,
+    crop_scale_min=0.75,
+    val_model_split=0.10,
+)
+
 EXPERIMENTS["cradiov4h_apex_lr_1e4"] = replace(
     EXPERIMENTS["cradiov4h_apex"],
     run_name="cradiov4h_apex_lr_1e4",
@@ -390,6 +409,113 @@ EXPERIMENTS["cradiov4h_apex_lr_2e4"] = replace(
     crop_scale_min=0.75,
     val_model_split=0.10,
 )
+
+EXPERIMENTS["cradiov4h_apex_poly_lr_1e4"] = replace(
+    EXPERIMENTS["cradiov4h_apex_lr_1e4"],
+    run_name="cradiov4h_apex_poly_lr_1e4",
+    loss_type="poly",
+    poly_epsilon=2.0,
+    label_smoothing=0.01,
+)
+
+EXPERIMENTS["cradiov4h_apex_dora_lr_1e4"] = replace(
+    EXPERIMENTS["cradiov4h_apex_lr_1e4"],
+    run_name="cradiov4h_apex_dora_lr_1e4",
+    adapter_method="dora",
+)
+
+EXPERIMENTS["cradiov4h_apex_r32_lr_1e4"] = replace(
+    EXPERIMENTS["cradiov4h_apex_lr_1e4"],
+    run_name="cradiov4h_apex_r32_lr_1e4",
+    lora_r=32,
+    lora_alpha=64,
+)
+
+EXPERIMENTS["cradiov4h_apex_rslora_a8_lr_1e4"] = replace(
+    EXPERIMENTS["cradiov4h_apex_lr_1e4"],
+    run_name="cradiov4h_apex_rslora_a8_lr_1e4",
+    use_rslora=True,
+    lora_alpha=8,
+)
+
+EXPERIMENTS["dinov3h_apex_rslora_a64"] = replace(
+    EXPERIMENTS["dinov3h_apex"],
+    run_name="dinov3h_apex_rslora_a64",
+    use_rslora=True,
+    lora_alpha=64,
+    epochs_peft=10,
+    epochs_partial=0,
+    save_top_k=2,
+    early_stopping=0,
+    soup_strategy="none",
+    init_lora_weights="pissa_niter_16",
+    mixing_mode="none",
+    use_heavy_aug=False,
+)
+
+EXPERIMENTS["siglip2_apex"] = replace(
+    SIGLIP2_SO400M,
+    run_name="siglip2_apex",
+    local_data_dir="clean_dataset",
+    adapter_method="dora",
+    lora_r=4,
+    lora_alpha=8,
+    lora_dropout=0.05,
+    target_modules="auto",
+    use_rslora=False,
+    init_lora_weights="pissa_niter_16",
+    image_size=384,
+    gradient_checkpointing=True,
+    pooling="cls",
+    head_dropout=0.15,
+    loss_type="poly",
+    poly_epsilon=2.0,
+    label_smoothing=0.01,
+    epochs_peft=60,
+    lr_peft=5e-5,
+    batch_size=8,
+    grad_accum=4,
+    warmup_ratio=0.05,
+    weight_decay=0.10,
+    lr_scheduler="cosine",
+    grad_clip=1.0,
+    epochs_partial=12,
+    unfreeze_last_n=4,
+    lr_partial=1e-5,
+    use_llrd=True,
+    llrd_decay=0.90,
+    mixing_mode="cutmix",
+    use_heavy_aug=True,
+    crop_scale_min=0.72,
+    use_ema=True,
+    ema_decay=0.999,
+    soup_strategy="uniform",
+    save_top_k=8,
+    use_calibration=True,
+    calibration_method="enhanced",
+    tta_eval="none",
+    tta_infer="auto",
+    val_model_split=0.10,
+    val_calib_split=0.05,
+    test_split=0.10,
+    torch_compile=False,
+    bf16=True,
+    early_stopping=20,
+)
+
+for _lr_val, _lr_name in [(3e-5, "3e5"), (5e-5, "5e5"), (1e-4, "1e4")]:
+    EXPERIMENTS[f"siglip2_apex_lr_{_lr_name}"] = replace(
+        EXPERIMENTS["siglip2_apex"],
+        run_name=f"siglip2_apex_lr_{_lr_name}",
+        lr_peft=_lr_val,
+        epochs_peft=10,
+        epochs_partial=0,
+        save_top_k=2,
+        early_stopping=0,
+        soup_strategy="none",
+        mixing_mode="none",
+        use_heavy_aug=False,
+    )
 
 
 # =============================================================================

@@ -276,6 +276,41 @@ def build_trainer(
         param_groups = _build_llrd_param_groups(model, learning_rate, config.llrd_decay, backbone_wd)
         optimizer = torch.optim.AdamW(param_groups, lr=learning_rate, eps=config.adam_epsilon)
         optimizers = (optimizer, None)  # scheduler still built by Trainer
+    elif stage == "peft" and getattr(config, "lr_head_multiplier", 1.0) != 1.0:
+        lora_params = []
+        head_params = []
+        other_params = []
+        for name, param in model.named_parameters():
+            if not param.requires_grad:
+                continue
+            if "lora_" in name or "lora_magnitude_vector" in name:
+                lora_params.append(param)
+            elif "classifier" in name or "head" in name or "pooler" in name:
+                head_params.append(param)
+            else:
+                other_params.append(param)
+
+        param_groups = []
+        if lora_params:
+            param_groups.append({"params": lora_params, "lr": learning_rate, "weight_decay": config.weight_decay})
+        if head_params:
+            param_groups.append(
+                {
+                    "params": head_params,
+                    "lr": learning_rate * config.lr_head_multiplier,
+                    "weight_decay": 0.0,
+                }
+            )
+        if other_params:
+            param_groups.append({"params": other_params, "lr": learning_rate, "weight_decay": config.weight_decay})
+
+        if param_groups:
+            optimizer = torch.optim.AdamW(param_groups, lr=learning_rate, eps=config.adam_epsilon)
+            optimizers = (optimizer, None)
+            print(
+                f"Stage 1 param groups: lora={len(lora_params)}, head={len(head_params)}, "
+                f"other={len(other_params)}, head_lr={learning_rate * config.lr_head_multiplier:.2e}"
+            )
 
     # Inject loss into model so forward() computes it — Trainer-native pattern
     device = next(model.parameters()).device

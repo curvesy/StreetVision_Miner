@@ -27,17 +27,21 @@ LoRA target_modules: ["attn.qkv", "attn.proj", "mlp.fc1", "mlp.fc2"]
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import torch
 import torch.nn as nn
-from transformers import CLIPImageProcessor, AutoModel
+from transformers import CLIPImageProcessor, AutoConfig, AutoModel
 from transformers.modeling_outputs import SequenceClassifierOutput
 
 if TYPE_CHECKING:
     from ..config.base import TrainConfig
 
 HF_REPO = "nvidia/C-RADIOv4-H"
+CRADIO_ADAPTOR_KEYS = {
+    "siglip2": "siglip2-g",
+    "dinov3": "dino_v3",
+}
 
 # C-RADIOv4 LoRA targets — fused QKV + proj + MLP
 # These are the actual nn.Linear names inside each transformer block.
@@ -63,13 +67,15 @@ class CRADIOv4Classifier(nn.Module):
         super().__init__()
 
         self.training_loss_fn: nn.Module | None = None  # Injected by trainer_factory
-
-        # Load RADIO backbone
-        self.backbone = AutoModel.from_pretrained(
-            HF_REPO,
-            trust_remote_code=True,
-            torch_dtype=torch.bfloat16 if getattr(config, "bf16", True) else torch.float32,
+        self.feature_mode: Literal["blended", "siglip2", "dual"] = getattr(
+            config, "cradio_feature_mode", "blended"
         )
+        self.load_backend: Literal["auto", "hf", "torchhub"] = getattr(
+            config, "cradio_load_backend", "auto"
+        )
+        self._active_backend = "hf"
+
+        self.backbone = self._load_backbone(config)
 
         # Freeze backbone by default — PEFT/Stage2 handles selective unfreeze
         for p in self.backbone.parameters():
@@ -82,29 +88,110 @@ class CRADIOv4Classifier(nn.Module):
             dummy = torch.zeros(1, 3, img_size, img_size, dtype=torch.float32)
             # Move backbone to CPU for detection, then let trainer handle device
             self.backbone.float()
-            summary_out, _ = self.backbone(dummy)
+            summary_out = self.extract_features(dummy)
             self.backbone.to(torch.bfloat16 if getattr(config, "bf16", True) else torch.float32)
         summary_dim = summary_out.shape[-1]
         self._summary_dim = summary_dim
-        print(f"C-RADIOv4-H summary dim: {summary_dim} (auto-detected)")
+        print(
+            f"C-RADIOv4-H feature dim: {summary_dim} "
+            f"(mode={self.feature_mode}, backend={self._active_backend}, auto-detected)"
+        )
 
         # Classification head — input is summary [B, summary_dim]
         head_dropout = getattr(config, "head_dropout", 0.15)
         num_labels = getattr(config, "num_labels", 2)
 
-        # 2-layer MLP head (same structure as DINOv3Classifier)
+        # 3-stage head avoids the old 2560→256 one-shot bottleneck.
         self.classifier = nn.Sequential(
             nn.LayerNorm(summary_dim),
-            nn.Linear(summary_dim, 256),
+            nn.Linear(summary_dim, 512),
             nn.GELU(),
-            nn.LayerNorm(256),
+            nn.Dropout(p=0.10),
+            nn.Linear(512, 128),
+            nn.GELU(),
             nn.Dropout(p=head_dropout),
-            nn.Linear(256, num_labels),
+            nn.Linear(128, num_labels),
         )
 
         # Head always trainable
         for p in self.classifier.parameters():
             p.requires_grad = True
+
+    def _load_backbone(self, config: TrainConfig) -> nn.Module:
+        """Load C-RADIOv4 using the configured backend, falling back safely."""
+        dtype = torch.bfloat16 if getattr(config, "bf16", True) else torch.float32
+        needs_adaptors = self.feature_mode in ("siglip2", "dual")
+
+        if self.load_backend in ("auto", "hf"):
+            try:
+                cfg = AutoConfig.from_pretrained(HF_REPO, trust_remote_code=True)
+                if needs_adaptors:
+                    cfg.adaptor_names = self._required_adaptors()
+                model = AutoModel.from_pretrained(
+                    HF_REPO,
+                    trust_remote_code=True,
+                    config=cfg,
+                    torch_dtype=dtype,
+                )
+                self._active_backend = "hf"
+                return model
+            except Exception as exc:
+                if self.load_backend == "hf":
+                    raise
+                print(f"C-RADIOv4 HF load failed, trying fallback: {exc}")
+
+        if needs_adaptors and self.load_backend in ("auto", "torchhub"):
+            try:
+                model = torch.hub.load(
+                    "NVlabs/RADIO",
+                    "radio_model",
+                    version="c-radio_v4-h",
+                    adaptor_names=self._required_adaptors(),
+                    skip_validation=True,
+                )
+                self._active_backend = "torchhub"
+                return model
+            except Exception as exc:
+                if self.load_backend == "torchhub":
+                    raise
+                print(f"C-RADIOv4 TorchHub adaptor load failed, falling back to blended HF: {exc}")
+
+        # Last-resort stable path: no adaptors, blended summary.
+        self.feature_mode = "blended"
+        self._active_backend = "hf"
+        return AutoModel.from_pretrained(
+            HF_REPO,
+            trust_remote_code=True,
+            torch_dtype=dtype,
+        )
+
+    def _required_adaptors(self) -> list[str]:
+        if self.feature_mode == "dual":
+            return [CRADIO_ADAPTOR_KEYS["siglip2"], CRADIO_ADAPTOR_KEYS["dinov3"]]
+        if self.feature_mode == "siglip2":
+            return [CRADIO_ADAPTOR_KEYS["siglip2"]]
+        return []
+
+    def extract_features(self, pixel_values: torch.Tensor) -> torch.Tensor:
+        """Return one global feature tensor regardless of RADIO output schema."""
+        output = self.backbone(pixel_values)
+
+        if self.feature_mode == "blended":
+            return _extract_blended_summary(output)
+
+        if not isinstance(output, dict):
+            print("C-RADIOv4 adaptor output was not a dict; using blended summary for this forward.")
+            return _extract_blended_summary(output)
+
+        if self.feature_mode == "siglip2":
+            return _extract_adaptor_summary(output, CRADIO_ADAPTOR_KEYS["siglip2"])
+
+        if self.feature_mode == "dual":
+            siglip2_feat = _extract_adaptor_summary(output, CRADIO_ADAPTOR_KEYS["siglip2"])
+            dinov3_feat = _extract_adaptor_summary(output, CRADIO_ADAPTOR_KEYS["dinov3"])
+            return torch.cat([siglip2_feat, dinov3_feat], dim=-1)
+
+        raise ValueError(f"Unknown C-RADIOv4 feature_mode: {self.feature_mode}")
 
     def gradient_checkpointing_enable(self, gradient_checkpointing_kwargs=None):
         """Delegate to backbone (required by HF Trainer)."""
@@ -140,13 +227,8 @@ class CRADIOv4Classifier(nn.Module):
         Returns:
             SequenceClassifierOutput with .loss and .logits — same as DINOv3.
         """
-        # RADIO forward: returns (summary, spatial_features)
-        # summary: [B, 2560] — multi-teacher-aligned global representation
-        # spatial: [B, T, D] — patch tokens (unused for classification)
-        summary, _spatial = self.backbone(pixel_values)
-
         # Cast to float32 for head stability (bfloat16 backbone → float32 head)
-        pooled = summary.float()
+        pooled = self.extract_features(pixel_values).float()
 
         logits = self.classifier(pooled)
 
@@ -172,12 +254,20 @@ def build_cradiov4(config: TrainConfig) -> tuple[CLIPImageProcessor, CRADIOv4Cla
     # This loads preprocessor_config.json which has do_normalize=false
     processor = CLIPImageProcessor.from_pretrained(HF_REPO)
 
+    model = CRADIOv4Classifier(config)
+
+    height, width = _resolve_resolution(model, config)
+
     # CLIPImageProcessor has do_resize=false in config. Force resize on.
     processor.do_resize = True
-    processor.size = {"shortest_edge": config.image_size}
-    processor.crop_size = {"height": config.image_size, "width": config.image_size}
+    if getattr(config, "aspect_preserve", False):
+        processor.do_center_crop = False
+        processor.size = {"height": height, "width": width}
+        processor.crop_size = {"height": height, "width": width}
+    else:
+        processor.size = {"shortest_edge": height}
+        processor.crop_size = {"height": height, "width": height}
 
-    model = CRADIOv4Classifier(config)
     return processor, model
 
 
@@ -215,6 +305,59 @@ def _get_vit(backbone) -> nn.Module:
         f"Cannot find VisionTransformer in C-RADIOv4. "
         f"Children: {[n for n, _ in obj.named_children()]}"
     )
+
+
+def _extract_blended_summary(output: Any) -> torch.Tensor:
+    """Extract RADIO's default global summary from tuple/object/dict variants."""
+    if isinstance(output, tuple):
+        return output[0]
+    if hasattr(output, "summary"):
+        return output.summary
+    if isinstance(output, dict):
+        first_key = next(iter(output))
+        return _extract_adaptor_summary(output, first_key)
+    if torch.is_tensor(output):
+        return output
+    raise TypeError(f"Unsupported C-RADIOv4 output type for blended summary: {type(output)}")
+
+
+def _extract_adaptor_summary(output: dict[str, Any], key: str) -> torch.Tensor:
+    if key not in output:
+        raise KeyError(f"C-RADIOv4 adaptor '{key}' missing. Available: {list(output.keys())}")
+    value = output[key]
+    if hasattr(value, "summary"):
+        return value.summary
+    if isinstance(value, tuple):
+        return value[0]
+    if isinstance(value, dict) and "summary" in value:
+        return value["summary"]
+    if torch.is_tensor(value):
+        return value
+    raise TypeError(f"Unsupported C-RADIOv4 adaptor output for '{key}': {type(value)}")
+
+
+def _round_to_patch_multiple(value: int, patch_size: int = 16) -> int:
+    return max(patch_size, round(value / patch_size) * patch_size)
+
+
+def _resolve_resolution(model: CRADIOv4Classifier, config: TrainConfig) -> tuple[int, int]:
+    height = int(getattr(config, "image_size", 512))
+    if getattr(config, "aspect_preserve", False):
+        width = getattr(config, "image_width", None)
+        width = int(width) if width else _round_to_patch_multiple(round(height * 16 / 9))
+    else:
+        width = height
+
+    target = model.backbone
+    if hasattr(target, "get_nearest_supported_resolution"):
+        try:
+            resolved = target.get_nearest_supported_resolution(height=height, width=width)
+            if isinstance(resolved, tuple) and len(resolved) == 2:
+                height, width = int(resolved[0]), int(resolved[1])
+                print(f"C-RADIOv4 nearest supported resolution: {height}x{width}")
+        except Exception as exc:
+            print(f"C-RADIOv4 resolution helper failed, using requested size: {exc}")
+    return height, width
 
 
 # =============================================================================

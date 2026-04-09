@@ -79,6 +79,7 @@ def build_train_transform(
 
     crop_scale_min = getattr(config, "crop_scale_min", 0.65)
     use_heavy_aug = getattr(config, "use_heavy_aug", False)
+    height, width = _target_hw(size, config)
 
     transforms = []
 
@@ -87,7 +88,7 @@ def build_train_transform(
     # Model MUST be trained on all of them or it will fail on augmented images.
     transforms.append(
         A.RandomResizedCrop(
-            size=(size, size),
+            size=(height, width),
             scale=(crop_scale_min, 1.0),
             interpolation=4,  # LANCZOS — matches eval resize for consistent sharpness
         )
@@ -190,16 +191,19 @@ def build_eval_transform(
     from albumentations.pytorch import ToTensorV2
 
     is_siglip2 = getattr(config, "backbone_type", "dinov3") == "siglip2" if config else False
+    height, width = _target_hw(size, config)
 
     if is_siglip2:
         # SigLIP2 was pretrained with direct square resize — no cropping.
         # SmallestMaxSize+CenterCrop discards 30-40% of 16:9 dashcam footage.
-        resize_ops = [A.Resize(height=size, width=size, interpolation=4)]  # LANCZOS
+        resize_ops = [A.Resize(height=height, width=width, interpolation=4)]  # LANCZOS
+    elif config and getattr(config, "aspect_preserve", False):
+        resize_ops = [A.Resize(height=height, width=width, interpolation=4)]
     else:
         # DINOv3/C-RADIO: SmallestMaxSize+CenterCrop preserves aspect ratio
         resize_ops = [
             A.SmallestMaxSize(max_size=size),
-            A.CenterCrop(height=size, width=size),
+            A.CenterCrop(height=height, width=width),
         ]
 
     return A.Compose(
@@ -209,6 +213,15 @@ def build_eval_transform(
             ToTensorV2(),
         ]
     )
+
+
+def _target_hw(size: int, config: "TrainConfig | None") -> tuple[int, int]:
+    if not config or not getattr(config, "aspect_preserve", False):
+        return size, size
+    width = getattr(config, "image_width", None)
+    if width is None:
+        width = max(16, round((size * 16 / 9) / 16) * 16)
+    return size, int(width)
 
 
 def make_transform_fn(transform: Any, split: str = "train") -> Callable[[dict], dict]:

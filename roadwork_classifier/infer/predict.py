@@ -32,12 +32,10 @@ import numpy as np
 import torch
 from PIL import Image
 
-from transformers import AutoImageProcessor
-
 from ..data.transforms import build_eval_transform
 from .tta import ClassificationTTA, TTAConfig, create_tta_policy
 from ..config.base import TrainConfig
-from ..model.dinov3 import DINOv3Classifier
+from ..model.registry import build_model
 from ..model.adapters import load_peft_model
 
 
@@ -103,14 +101,21 @@ class RoadworkClassifier:
     
     def _load_model(self, compile_model: bool):
         """Load model and weights."""
-        # Build processor
-        self.processor = AutoImageProcessor.from_pretrained(self.config.model_name)
-        
-        # Build model
-        self.model = DINOv3Classifier(self.config)
-        
-        # Load weights
-        self.model = load_peft_model(self.model, str(self.run_dir), merge=True)
+        self.processor, self.model = build_model(self.config)
+
+        # Load weights. Prefer full merged checkpoints, then PEFT adapter format.
+        full_path = self.run_dir / "full_model.pt"
+        stage2_full_path = self.run_dir / "stage2_partial" / "full_model.pt"
+        if full_path.exists() or stage2_full_path.exists():
+            state_path = full_path if full_path.exists() else stage2_full_path
+            state = torch.load(state_path, map_location="cpu", weights_only=True)
+            self.model.load_state_dict(state, strict=False)
+        elif (self.run_dir / "soup").exists():
+            self.model = load_peft_model(self.model, str(self.run_dir / "soup"), merge=True)
+        elif (self.run_dir / "stage1_best").exists():
+            self.model = load_peft_model(self.model, str(self.run_dir / "stage1_best"), merge=True)
+        else:
+            self.model = load_peft_model(self.model, str(self.run_dir), merge=True)
         self.model = self.model.to(self.device)
         self.model.eval()
         
@@ -131,12 +136,15 @@ class RoadworkClassifier:
             self.processor.image_mean,
             self.processor.image_std,
             size,
+            self.config,
         )
     
     def _load_artifacts(self):
         """Load calibration artifacts."""
         # Threshold
         threshold_path = self.run_dir / "threshold.json"
+        if not threshold_path.exists():
+            threshold_path = self.run_dir.parent / "threshold.json"
         if threshold_path.exists():
             with open(threshold_path) as f:
                 self.threshold = json.load(f)["threshold"]
@@ -148,6 +156,8 @@ class RoadworkClassifier:
         
         # Calibrator
         calibrator_path = self.run_dir / "calibrator.pkl"
+        if not calibrator_path.exists():
+            calibrator_path = self.run_dir.parent / "calibrator.pkl"
         self.calibrator = None
         self.calibration_policy = "raw"
         

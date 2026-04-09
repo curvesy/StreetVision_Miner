@@ -1,0 +1,16 @@
+{
+  "versions": {
+    "torch": "2.10.0+cu128",
+    "transformers": "5.3.0",
+    "peft": "0.18.1",
+    "datasets": "4.8.3"
+  },
+  "dataset_shapes": {
+    "exists": true,
+    "sizes": {
+      "4032x3024": 19,
+      "1920x1080": 1
+    },
+    "sampled": 20
+  }
+}
