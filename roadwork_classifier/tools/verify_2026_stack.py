@@ -87,9 +87,20 @@ def verify_cradio_hf(image_size: int) -> dict[str, Any]:
 
     result: dict[str, Any] = {"ok": False}
     try:
-        cfg = AutoConfig.from_pretrained("nvidia/C-RADIOv4-H", trust_remote_code=True)
-        cfg.adaptor_names = ["siglip2-g", "dino_v3"]
-        model = AutoModel.from_pretrained("nvidia/C-RADIOv4-H", trust_remote_code=True, config=cfg)
+        model = None
+        used_adaptors = None
+        last_error = None
+        for adaptor_names in (["siglip2-g", "dino_v3"], ["siglip2-g", "dino_v3_7b"]):
+            try:
+                cfg = AutoConfig.from_pretrained("nvidia/C-RADIOv4-H", trust_remote_code=True)
+                cfg.adaptor_names = adaptor_names
+                model = AutoModel.from_pretrained("nvidia/C-RADIOv4-H", trust_remote_code=True, config=cfg)
+                used_adaptors = adaptor_names
+                break
+            except Exception as exc:
+                last_error = exc
+        if model is None:
+            raise last_error or RuntimeError("HF adaptor load failed")
         model.eval()
         x = torch.zeros(1, 3, image_size, image_size)
         with torch.no_grad():
@@ -98,6 +109,7 @@ def verify_cradio_hf(image_size: int) -> dict[str, Any]:
             {
                 "ok": True,
                 "type": repr(type(model)),
+                "adaptor_names": used_adaptors,
                 "output": _inspect_output(out),
                 "block_count": _inspect_blocks(model),
                 "has_get_nearest_supported_resolution": hasattr(model, "get_nearest_supported_resolution"),
@@ -116,13 +128,24 @@ def verify_cradio_hf(image_size: int) -> dict[str, Any]:
 def verify_cradio_torchhub(image_size: int) -> dict[str, Any]:
     result: dict[str, Any] = {"ok": False}
     try:
-        model = torch.hub.load(
-            "NVlabs/RADIO",
-            "radio_model",
-            version="c-radio_v4-h",
-            adaptor_names=["siglip2-g", "dino_v3"],
-            skip_validation=True,
-        )
+        model = None
+        used_adaptors = None
+        last_error = None
+        for adaptor_names in (["siglip2-g", "dino_v3"], ["siglip2-g", "dino_v3_7b"]):
+            try:
+                model = torch.hub.load(
+                    "NVlabs/RADIO",
+                    "radio_model",
+                    version="c-radio_v4-h",
+                    adaptor_names=adaptor_names,
+                    skip_validation=True,
+                )
+                used_adaptors = adaptor_names
+                break
+            except Exception as exc:
+                last_error = exc
+        if model is None:
+            raise last_error or RuntimeError("TorchHub adaptor load failed")
         model.eval()
         x = torch.zeros(1, 3, image_size, image_size)
         with torch.no_grad():
@@ -131,6 +154,7 @@ def verify_cradio_torchhub(image_size: int) -> dict[str, Any]:
             {
                 "ok": True,
                 "type": repr(type(model)),
+                "adaptor_names": used_adaptors,
                 "output": _inspect_output(out),
                 "block_count": _inspect_blocks(model),
                 "has_get_nearest_supported_resolution": hasattr(model, "get_nearest_supported_resolution"),

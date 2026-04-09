@@ -42,6 +42,7 @@ CRADIO_ADAPTOR_KEYS = {
     "siglip2": "siglip2-g",
     "dinov3": "dino_v3",
 }
+CRADIO_DINOV3_KEY_ALIASES = ("dino_v3", "dino_v3_7b")
 
 # C-RADIOv4 LoRA targets — fused QKV + proj + MLP
 # These are the actual nn.Linear names inside each transformer block.
@@ -125,16 +126,18 @@ class CRADIOv4Classifier(nn.Module):
         if self.load_backend in ("auto", "hf"):
             try:
                 cfg = AutoConfig.from_pretrained(HF_REPO, trust_remote_code=True)
-                if needs_adaptors:
-                    cfg.adaptor_names = self._required_adaptors()
-                model = AutoModel.from_pretrained(
-                    HF_REPO,
-                    trust_remote_code=True,
-                    config=cfg,
-                    torch_dtype=dtype,
-                )
-                self._active_backend = "hf"
-                return model
+                for adaptor_names in self._adaptor_name_candidates() if needs_adaptors else [[]]:
+                    if needs_adaptors:
+                        cfg.adaptor_names = adaptor_names
+                    model = AutoModel.from_pretrained(
+                        HF_REPO,
+                        trust_remote_code=True,
+                        config=cfg,
+                        torch_dtype=dtype,
+                    )
+                    self._active_backend = "hf"
+                    self._active_adaptor_names = adaptor_names
+                    return model
             except Exception as exc:
                 if self.load_backend == "hf":
                     raise
@@ -142,15 +145,22 @@ class CRADIOv4Classifier(nn.Module):
 
         if needs_adaptors and self.load_backend in ("auto", "torchhub"):
             try:
-                model = torch.hub.load(
-                    "NVlabs/RADIO",
-                    "radio_model",
-                    version="c-radio_v4-h",
-                    adaptor_names=self._required_adaptors(),
-                    skip_validation=True,
-                )
-                self._active_backend = "torchhub"
-                return model
+                last_exc = None
+                for adaptor_names in self._adaptor_name_candidates():
+                    try:
+                        model = torch.hub.load(
+                            "NVlabs/RADIO",
+                            "radio_model",
+                            version="c-radio_v4-h",
+                            adaptor_names=adaptor_names,
+                            skip_validation=True,
+                        )
+                        self._active_backend = "torchhub"
+                        self._active_adaptor_names = adaptor_names
+                        return model
+                    except Exception as exc:
+                        last_exc = exc
+                raise last_exc or RuntimeError("TorchHub C-RADIOv4 adaptor loading failed")
             except Exception as exc:
                 if self.load_backend == "torchhub":
                     raise
@@ -172,6 +182,13 @@ class CRADIOv4Classifier(nn.Module):
             return [CRADIO_ADAPTOR_KEYS["siglip2"]]
         return []
 
+    def _adaptor_name_candidates(self) -> list[list[str]]:
+        if self.feature_mode == "siglip2":
+            return [[CRADIO_ADAPTOR_KEYS["siglip2"]]]
+        if self.feature_mode == "dual":
+            return [[CRADIO_ADAPTOR_KEYS["siglip2"], key] for key in CRADIO_DINOV3_KEY_ALIASES]
+        return [[]]
+
     def extract_features(self, pixel_values: torch.Tensor) -> torch.Tensor:
         """Return one global feature tensor regardless of RADIO output schema."""
         output = self.backbone(pixel_values)
@@ -188,7 +205,7 @@ class CRADIOv4Classifier(nn.Module):
 
         if self.feature_mode == "dual":
             siglip2_feat = _extract_adaptor_summary(output, CRADIO_ADAPTOR_KEYS["siglip2"])
-            dinov3_feat = _extract_adaptor_summary(output, CRADIO_ADAPTOR_KEYS["dinov3"])
+            dinov3_feat = _extract_first_available_adaptor_summary(output, CRADIO_DINOV3_KEY_ALIASES)
             return torch.cat([siglip2_feat, dinov3_feat], dim=-1)
 
         raise ValueError(f"Unknown C-RADIOv4 feature_mode: {self.feature_mode}")
@@ -334,6 +351,13 @@ def _extract_adaptor_summary(output: dict[str, Any], key: str) -> torch.Tensor:
     if torch.is_tensor(value):
         return value
     raise TypeError(f"Unsupported C-RADIOv4 adaptor output for '{key}': {type(value)}")
+
+
+def _extract_first_available_adaptor_summary(output: dict[str, Any], keys: tuple[str, ...]) -> torch.Tensor:
+    for key in keys:
+        if key in output:
+            return _extract_adaptor_summary(output, key)
+    raise KeyError(f"None of C-RADIOv4 adaptor keys {list(keys)} found. Available: {list(output.keys())}")
 
 
 def _round_to_patch_multiple(value: int, patch_size: int = 16) -> int:
