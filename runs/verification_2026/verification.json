@@ -8,9 +8,24 @@
   "dataset_shapes": {
     "exists": true,
     "sizes": {
-      "4032x3024": 19,
-      "1920x1080": 1
+      "1920x1080": 126,
+      "4032x3024": 74
     },
-    "sampled": 20
+    "sampled": 200
+  },
+  "cradio_hf": {
+    "ok": false,
+    "error": "ImportError('This modeling file requires the following packages that were not found in your environment: einops. Run `pip install einops`')"
+  },
+  "cradio_torchhub": {
+    "ok": false,
+    "error": "ModuleNotFoundError(\"No module named 'einops'\")"
+  },
+  "siglip2_targets": {
+    "ok": true,
+    "resolved_auto": [
+      "q_proj",
+      "v_proj"
+    ]
   }
 }
