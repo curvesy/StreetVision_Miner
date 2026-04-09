@@ -15,11 +15,39 @@
   },
   "cradio_hf": {
     "ok": false,
-    "error": "ImportError('This modeling file requires the following packages that were not found in your environment: einops. Run `pip install einops`')"
+    "error": "KeyError('siglip2-g')"
   },
   "cradio_torchhub": {
-    "ok": false,
-    "error": "ModuleNotFoundError(\"No module named 'einops'\")"
+    "ok": true,
+    "type": "<class 'radio.radio_model.RADIOModel'>",
+    "adaptor_names": [
+      "siglip2-g",
+      "dino_v3_7b"
+    ],
+    "output": {
+      "type": "<class 'dict'>",
+      "keys": [
+        "backbone",
+        "siglip2-g",
+        "dino_v3_7b"
+      ],
+      "summaries": {
+        "backbone": [
+          1,
+          2560
+        ],
+        "siglip2-g": [
+          1,
+          1536
+        ],
+        "dino_v3_7b": [
+          1,
+          4096
+        ]
+      }
+    },
+    "block_count": 32,
+    "has_get_nearest_supported_resolution": true
   },
   "siglip2_targets": {
     "ok": true,
