@@ -287,7 +287,7 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     image_size=512,
     gradient_checkpointing=True,
     cradio_feature_mode="dual",
-    cradio_load_backend="auto",
+    cradio_load_backend="torchhub",  # Verified on A6000: HF adaptor path errors, TorchHub works.
     lr_head_multiplier=3.0,
     # --- Head ---
     # RADIO summary is pre-pooled (multi-teacher aligned). No extra pooling needed.
