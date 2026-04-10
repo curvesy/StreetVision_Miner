@@ -13,6 +13,7 @@ accelerate==1.13.0              # Distributed training, mixed precision
 # ── Model Architectures ───────────────────────────────────────
 timm==1.0.25                    # AsymmetricLossSingleLabel, model registry
 einops==0.8.1                   # Required by NVlabs RADIO / C-RADIOv4 remote code
+open_clip_torch==3.3.0          # Required by NVlabs RADIO / C-RADIOv4 remote code
 
 # ── Metrics + Optimization ────────────────────────────────────
 scikit-learn==1.8.0             # MCC, AUROC, confusion matrix, threshold sweep

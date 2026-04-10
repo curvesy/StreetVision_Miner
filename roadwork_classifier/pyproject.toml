@@ -34,6 +34,7 @@ dependencies = [
     # Model architectures
     "timm>=1.0.0",
     "einops>=0.8.0",
+    "open_clip_torch>=3.3.0",
     # Metrics
     "scikit-learn>=1.5.0",
     "numpy>=1.26.0",
@@ -65,6 +66,7 @@ pinned = [
     "accelerate==1.13.0",
     "timm==1.0.25",
     "einops==0.8.1",
+    "open_clip_torch==3.3.0",
     "scikit-learn==1.8.0",
     "numpy==2.4.3",
     "scipy==1.17.1",

@@ -67,6 +67,35 @@ class _RoadworkTrainer(Trainer):
         return loss, logits, labels
 
 
+class _LoRAGradAuditCallback(TrainerCallback):
+    """Audit once that PEFT LoRA parameters receive gradients."""
+
+    def __init__(self) -> None:
+        self._done = False
+
+    def on_pre_optimizer_step(self, args, state, control, model=None, **kwargs):
+        if self._done or model is None:
+            return
+
+        backbone = getattr(model, "backbone", model)
+        missing = []
+        present = 0
+        for name, param in backbone.named_parameters():
+            if "lora_A" not in name and "lora_B" not in name:
+                continue
+            if param.grad is None:
+                missing.append(name)
+            else:
+                present += 1
+
+        if missing:
+            print(f"[LoRA Grad Audit] WARNING: {len(missing)} LoRA tensors have no gradient.")
+            print(f"[LoRA Grad Audit] First missing: {missing[:3]}")
+        else:
+            print(f"[LoRA Grad Audit] OK: all {present} LoRA tensors have gradients.")
+        self._done = True
+
+
 def _build_llrd_param_groups(model, base_lr: float, decay: float, weight_decay: float) -> list[dict]:
     """Layer-wise LR decay: lower layers get geometrically smaller LRs.
 
@@ -88,7 +117,13 @@ def _build_llrd_param_groups(model, base_lr: float, decay: float, weight_decay: 
     for name, param in model.named_parameters():
         if not param.requires_grad:
             continue
-        if "classifier" in name or "head" in name or "pooler" in name:
+        if (
+            "classifier" in name
+            or "head" in name
+            or "pooler" in name
+            or "siglip_proj" in name
+            or "dinov3_proj" in name
+        ):
             param_groups.append(
                 {
                     "params": [param],
@@ -229,6 +264,9 @@ def build_trainer(
 
     if config.use_ema:
         callbacks.append(EMACallback(decay=config.ema_decay))
+
+    if config.adapter_method in ("lora", "dora", "delora"):
+        callbacks.append(_LoRAGradAuditCallback())
 
     # Data collator for CutMix/MixUp (training only — eval uses hard labels)
     collator = None

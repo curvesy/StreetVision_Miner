@@ -181,7 +181,7 @@ EXPERIMENTS["dinov3h_apex_lr_1e4"] = replace(
     save_top_k=2,
     early_stopping=0,
     soup_strategy="none",
-    init_lora_weights="pissa_niter_16",
+    init_lora_weights="eva",
     mixing_mode="none",
     use_heavy_aug=False,
     crop_scale_min=0.75,
@@ -196,7 +196,7 @@ EXPERIMENTS["dinov3h_apex_lr_2e4"] = replace(
     save_top_k=2,
     early_stopping=0,
     soup_strategy="none",
-    init_lora_weights="pissa_niter_16",
+    init_lora_weights="eva",
     mixing_mode="none",
     use_heavy_aug=False,
     crop_scale_min=0.75,
@@ -311,7 +311,7 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     grad_clip=1.0,
     # --- Stage 2: Partial unfreeze (corrected LLRD for 32-block RADIO) ---
     # C-RADIOv4-H has 32 blocks (not 27 like DINOv3). 5 blocks is safe for 5K images.
-    epochs_partial=20,
+    epochs_partial=25,
     unfreeze_last_n=5,  # 5 of 32 blocks — conservative for small dataset
     lr_partial=1.5e-5,
     use_llrd=True,
@@ -324,7 +324,7 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     use_blur=True,
     # --- Pipeline ---
     use_ema=True,
-    ema_decay=0.999,
+    ema_decay=0.9985,
     soup_strategy="uniform",
     save_top_k=8,
     # --- Calibration + TTA ---

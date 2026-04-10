@@ -247,6 +247,10 @@ def save_peft_model(model: DINOv3Classifier, path: str | Path) -> None:
     state = {"classifier": model.classifier.state_dict()}
     if hasattr(model, "attn_pool"):
         state["attn_pool"] = model.attn_pool.state_dict()
+    if hasattr(model, "siglip_proj") and model.siglip_proj is not None:
+        state["siglip_proj"] = model.siglip_proj.state_dict()
+    if hasattr(model, "dinov3_proj") and model.dinov3_proj is not None:
+        state["dinov3_proj"] = model.dinov3_proj.state_dict()
     torch.save(state, head_path)
 
     print(f"Saved PEFT model to {path}")
@@ -277,6 +281,10 @@ def load_peft_model(model: DINOv3Classifier, path: str | Path, merge: bool = Tru
     model.classifier.load_state_dict(head_state["classifier"])
     if "attn_pool" in head_state and hasattr(model, "attn_pool"):
         model.attn_pool.load_state_dict(head_state["attn_pool"])
+    if "siglip_proj" in head_state and hasattr(model, "siglip_proj") and model.siglip_proj is not None:
+        model.siglip_proj.load_state_dict(head_state["siglip_proj"])
+    if "dinov3_proj" in head_state and hasattr(model, "dinov3_proj") and model.dinov3_proj is not None:
+        model.dinov3_proj.load_state_dict(head_state["dinov3_proj"])
 
     # Merge adapters for zero-overhead inference
     if merge:

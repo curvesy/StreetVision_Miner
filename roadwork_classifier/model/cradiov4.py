@@ -4,7 +4,7 @@ C-RADIOv4-H classifier — Production 2026 implementation.
 C-RADIOv4-H (NVIDIA, Jan 2026):
   - Agglomerative distillation of DINOv3-7B + SigLIP2-g + SAM3
   - 653M params, ViT-H/16, 32 transformer blocks
-  - Summary: [B, 2560] (2 teachers × 1280 embed_dim)
+  - Summary dim depends on selected feature mode / adaptor outputs
   - Spatial: [B, T, D] for dense tasks
 
 API matches DINOv3Classifier exactly:
@@ -40,9 +40,9 @@ if TYPE_CHECKING:
 HF_REPO = "nvidia/C-RADIOv4-H"
 CRADIO_ADAPTOR_KEYS = {
     "siglip2": "siglip2-g",
-    "dinov3": "dino_v3",
+    "dinov3": "dino_v3_7b",
 }
-CRADIO_DINOV3_KEY_ALIASES = ("dino_v3", "dino_v3_7b")
+CRADIO_DINOV3_KEY_ALIASES = ("dino_v3_7b", "dino_v3")
 
 # C-RADIOv4 LoRA targets — fused QKV + proj + MLP
 # These are the actual nn.Linear names inside each transformer block.
@@ -58,7 +58,7 @@ class CRADIOv4Classifier(nn.Module):
     Key differences from DINOv3:
     1. model(x) → (summary, spatial) instead of last_hidden_state
        summary is the pre-pooled, multi-teacher-aligned global representation
-    2. summary dim = 2560 (2 summary teachers × 1280) — auto-detected
+    2. summary dim is runtime-detected from the active backend/adaptors
     3. No CLS token in spatial_features — summary IS the global token
     4. Preprocessing: [0,1] range, NOT ImageNet normalized
     5. 32 blocks (not 27 like DINOv3-H), timm-style .blocks (not .encoder.layers)
@@ -75,6 +75,7 @@ class CRADIOv4Classifier(nn.Module):
             config, "cradio_load_backend", "auto"
         )
         self._active_backend = "hf"
+        self._dual_feature_dims: tuple[int, int] | None = None
 
         self.backbone = self._load_backbone(config)
 
@@ -82,8 +83,7 @@ class CRADIOv4Classifier(nn.Module):
         for p in self.backbone.parameters():
             p.requires_grad = False
 
-        # Auto-detect summary dimension by running a dummy forward
-        # C-RADIOv4-H has 2 summary teachers (siglip2 + dinov3) × 1280 = 2560
+        # Auto-detect summary dimension by running a dummy forward.
         img_size = getattr(config, "image_size", 512)
         with torch.no_grad():
             dummy = torch.zeros(1, 3, img_size, img_size, dtype=torch.float32)
@@ -98,25 +98,50 @@ class CRADIOv4Classifier(nn.Module):
             f"(mode={self.feature_mode}, backend={self._active_backend}, auto-detected)"
         )
 
-        # Classification head — input is summary [B, summary_dim]
         head_dropout = getattr(config, "head_dropout", 0.15)
         num_labels = getattr(config, "num_labels", 2)
 
-        # 3-stage head avoids the old 2560→256 one-shot bottleneck.
-        self.classifier = nn.Sequential(
-            nn.LayerNorm(summary_dim),
-            nn.Linear(summary_dim, 512),
-            nn.GELU(),
-            nn.Dropout(p=0.10),
-            nn.Linear(512, 128),
-            nn.GELU(),
-            nn.Dropout(p=head_dropout),
-            nn.Linear(128, num_labels),
-        )
+        self.siglip_proj: nn.Module | None = None
+        self.dinov3_proj: nn.Module | None = None
+        if self.feature_mode == "dual" and self._dual_feature_dims is not None:
+            siglip_dim, dinov3_dim = self._dual_feature_dims
+            self.siglip_proj = nn.Sequential(
+                nn.LayerNorm(siglip_dim),
+                nn.Linear(siglip_dim, 256),
+                nn.GELU(),
+            )
+            self.dinov3_proj = nn.Sequential(
+                nn.LayerNorm(dinov3_dim),
+                nn.Linear(dinov3_dim, 256),
+                nn.GELU(),
+            )
+            self.classifier = nn.Sequential(
+                nn.Dropout(p=0.10),
+                nn.Linear(512, 128),
+                nn.GELU(),
+                nn.Dropout(p=head_dropout),
+                nn.Linear(128, num_labels),
+            )
+        else:
+            self.classifier = nn.Sequential(
+                nn.LayerNorm(summary_dim),
+                nn.Linear(summary_dim, 512),
+                nn.GELU(),
+                nn.Dropout(p=0.10),
+                nn.Linear(512, 128),
+                nn.GELU(),
+                nn.Dropout(p=head_dropout),
+                nn.Linear(128, num_labels),
+            )
 
-        # Head always trainable
         for p in self.classifier.parameters():
             p.requires_grad = True
+        if self.siglip_proj is not None:
+            for p in self.siglip_proj.parameters():
+                p.requires_grad = True
+        if self.dinov3_proj is not None:
+            for p in self.dinov3_proj.parameters():
+                p.requires_grad = True
 
     def _load_backbone(self, config: TrainConfig) -> nn.Module:
         """Load C-RADIOv4 using the configured backend, falling back safely."""
@@ -206,6 +231,7 @@ class CRADIOv4Classifier(nn.Module):
         if self.feature_mode == "dual":
             siglip2_feat = _extract_adaptor_summary(output, CRADIO_ADAPTOR_KEYS["siglip2"])
             dinov3_feat = _extract_first_available_adaptor_summary(output, CRADIO_DINOV3_KEY_ALIASES)
+            self._dual_feature_dims = (siglip2_feat.shape[-1], dinov3_feat.shape[-1])
             return torch.cat([siglip2_feat, dinov3_feat], dim=-1)
 
         raise ValueError(f"Unknown C-RADIOv4 feature_mode: {self.feature_mode}")
@@ -244,8 +270,12 @@ class CRADIOv4Classifier(nn.Module):
         Returns:
             SequenceClassifierOutput with .loss and .logits — same as DINOv3.
         """
-        # Cast to float32 for head stability (bfloat16 backbone → float32 head)
         pooled = self.extract_features(pixel_values).float()
+        if self.siglip_proj is not None and self.dinov3_proj is not None:
+            siglip_dim, _ = self._dual_feature_dims or (pooled.shape[-1] // 2, pooled.shape[-1] // 2)
+            siglip_feat = self.siglip_proj(pooled[:, :siglip_dim])
+            dinov3_feat = self.dinov3_proj(pooled[:, siglip_dim:])
+            pooled = torch.cat([siglip_feat, dinov3_feat], dim=-1)
 
         logits = self.classifier(pooled)
 
@@ -270,6 +300,9 @@ def build_cradiov4(config: TrainConfig) -> tuple[CLIPImageProcessor, CRADIOv4Cla
     """
     # This loads preprocessor_config.json which has do_normalize=false
     processor = CLIPImageProcessor.from_pretrained(HF_REPO)
+    processor.do_normalize = False
+    processor.image_mean = (0.0, 0.0, 0.0)
+    processor.image_std = (1.0, 1.0, 1.0)
 
     model = CRADIOv4Classifier(config)
 
