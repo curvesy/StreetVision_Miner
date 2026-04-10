@@ -37,6 +37,38 @@ PREFERRED_TARGET_CANDIDATES = [
 ]
 
 
+def _find_input_grad_stem(backbone: nn.Module) -> nn.Module | None:
+    """Find the input/patch embedding module for PEFT checkpointing hooks."""
+    if callable(getattr(backbone, "get_input_embeddings", None)):
+        stem = backbone.get_input_embeddings()
+        if isinstance(stem, nn.Module):
+            return stem
+
+    seen: set[int] = set()
+    queue: list[nn.Module] = [backbone]
+    while queue:
+        module = queue.pop(0)
+        if id(module) in seen:
+            continue
+        seen.add(id(module))
+
+        for attr in ("patch_embed", "embeddings", "conv_proj", "embedding"):
+            stem = getattr(module, attr, None)
+            if isinstance(stem, nn.Module):
+                return stem
+
+        for attr in ("base_model", "model"):
+            child = getattr(module, attr, None)
+            if isinstance(child, nn.Module):
+                queue.append(child)
+
+    for name, module in backbone.named_modules():
+        if name.endswith(("patch_embed", "embeddings", "conv_proj", "embedding")):
+            return module
+
+    return None
+
+
 def resolve_target_modules(backbone: nn.Module, target_modules: str | list[str]) -> list[str] | str:
     """Resolve 'auto' target_modules from actual backbone linear layer names.
 
