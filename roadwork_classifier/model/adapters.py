@@ -170,9 +170,25 @@ def apply_adapter(model: DINOv3Classifier, config: TrainConfig) -> DINOv3Classif
         # EVA, default, loftq — safe with low_cpu_mem_usage (reduces peak RAM ~30-40%)
         model.backbone = get_peft_model(model.backbone, adapter_config, low_cpu_mem_usage=True)
 
-    # 4. enable_input_require_grads AFTER get_peft_model (PEFT docs + issue #1142)
-    # Calling before get_peft_model registers hook on wrong embedding layer
-    model.backbone.enable_input_require_grads()
+    # 4. enable_input_require_grads AFTER get_peft_model (PEFT docs + issue #1142).
+    # HF backbones expose this method. C-RADIOv4 TorchHub is timm-style, so hook
+    # the patch/input embedding boundary instead of a deeper LoRA module.
+    if callable(getattr(model.backbone, "enable_input_require_grads", None)):
+        model.backbone.enable_input_require_grads()
+    else:
+        stem = _find_input_grad_stem(model.backbone)
+
+        if stem is not None:
+            def _make_inputs_require_grad(module, inputs, output):
+                if torch.is_tensor(output):
+                    output.requires_grad_(True)
+                elif isinstance(output, (tuple, list)) and output and torch.is_tensor(output[0]):
+                    output[0].requires_grad_(True)
+
+            stem.register_forward_hook(_make_inputs_require_grad)
+            print(f"Registered manual input-grad hook on {type(stem).__name__}.")
+        else:
+            print("Warning: no input embedding stem found; gradient checkpointing may fail.")
 
     # Print trainable parameters
     model.backbone.print_trainable_parameters()
