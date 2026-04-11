@@ -39,9 +39,23 @@ PREFERRED_TARGET_CANDIDATES = [
 
 def _find_input_grad_stem(backbone: nn.Module) -> nn.Module | None:
     """Find the input/patch embedding module for PEFT checkpointing hooks."""
+    # C-RADIOv4 TorchHub path: prefer the actual timm vision patch embed.
+    # Generic HF helpers like get_input_embeddings() can point at text/token
+    # embeddings on multimodal backbones, which is the wrong gradient boundary.
+    try:
+        from .cradiov4 import _get_vit as _get_cradiov4_vit
+
+        vit = _get_cradiov4_vit(backbone)
+        patch_embed = getattr(vit, "patch_embed", None)
+        if isinstance(patch_embed, nn.Module):
+            return patch_embed
+    except Exception as exc:
+        print(f"[InputGradHook] Warning: C-RADIO vision-stem lookup failed ({exc}); falling back.")
+
     if callable(getattr(backbone, "get_input_embeddings", None)):
         stem = backbone.get_input_embeddings()
-        if isinstance(stem, nn.Module):
+        stem_name = type(stem).__name__.lower() if isinstance(stem, nn.Module) else ""
+        if isinstance(stem, nn.Module) and "text" not in stem_name and "token" not in stem_name:
             return stem
 
     seen: set[int] = set()
@@ -52,18 +66,20 @@ def _find_input_grad_stem(backbone: nn.Module) -> nn.Module | None:
             continue
         seen.add(id(module))
 
-        for attr in ("patch_embed", "embeddings", "conv_proj", "embedding"):
+        for attr in ("patch_embed", "embeddings", "conv_proj"):
             stem = getattr(module, attr, None)
-            if isinstance(stem, nn.Module):
+            stem_name = f"{type(stem).__name__} {attr}".lower() if isinstance(stem, nn.Module) else ""
+            if isinstance(stem, nn.Module) and "text" not in stem_name and "token" not in stem_name:
                 return stem
 
-        for attr in ("base_model", "model"):
+        for attr in ("base_model", "model", "vision_model"):
             child = getattr(module, attr, None)
             if isinstance(child, nn.Module):
                 queue.append(child)
 
     for name, module in backbone.named_modules():
-        if name.endswith(("patch_embed", "embeddings", "conv_proj", "embedding")):
+        lowered = name.lower()
+        if lowered.endswith(("patch_embed", "embeddings", "conv_proj")) and "text" not in lowered and "token" not in lowered:
             return module
 
     return None
@@ -211,10 +227,25 @@ def apply_adapter(model: DINOv3Classifier, config: TrainConfig) -> DINOv3Classif
         stem = _find_input_grad_stem(model.backbone)
 
         if stem is not None:
+            hook_fired = False
+
             def _make_inputs_require_grad(module, inputs, output):
+                nonlocal hook_fired
                 if torch.is_tensor(output):
+                    if not hook_fired:
+                        hook_fired = True
+                        print(
+                            f"[InputGradHook] Fired on {type(module).__name__}; "
+                            f"output.requires_grad={output.requires_grad}"
+                        )
                     output.requires_grad_(True)
                 elif isinstance(output, (tuple, list)) and output and torch.is_tensor(output[0]):
+                    if not hook_fired:
+                        hook_fired = True
+                        print(
+                            f"[InputGradHook] Fired on {type(module).__name__}; "
+                            f"output[0].requires_grad={output[0].requires_grad}"
+                        )
                     output[0].requires_grad_(True)
 
             stem.register_forward_hook(_make_inputs_require_grad)
