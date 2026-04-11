@@ -251,6 +251,8 @@ def save_peft_model(model: DINOv3Classifier, path: str | Path) -> None:
         state["siglip_proj"] = model.siglip_proj.state_dict()
     if hasattr(model, "dinov3_proj") and model.dinov3_proj is not None:
         state["dinov3_proj"] = model.dinov3_proj.state_dict()
+    if hasattr(model, "branch_gate") and model.branch_gate is not None:
+        state["branch_gate"] = model.branch_gate.detach().cpu()
     torch.save(state, head_path)
 
     print(f"Saved PEFT model to {path}")
@@ -282,9 +284,11 @@ def load_peft_model(model: DINOv3Classifier, path: str | Path, merge: bool = Tru
     if "attn_pool" in head_state and hasattr(model, "attn_pool"):
         model.attn_pool.load_state_dict(head_state["attn_pool"])
     if "siglip_proj" in head_state and hasattr(model, "siglip_proj") and model.siglip_proj is not None:
-        model.siglip_proj.load_state_dict(head_state["siglip_proj"])
+        model.siglip_proj.load_state_dict(head_state["siglip_proj"], strict=True)
     if "dinov3_proj" in head_state and hasattr(model, "dinov3_proj") and model.dinov3_proj is not None:
-        model.dinov3_proj.load_state_dict(head_state["dinov3_proj"])
+        model.dinov3_proj.load_state_dict(head_state["dinov3_proj"], strict=True)
+    if "branch_gate" in head_state and hasattr(model, "branch_gate") and model.branch_gate is not None:
+        model.branch_gate.data.copy_(head_state["branch_gate"].to(model.branch_gate.device))
 
     # Merge adapters for zero-overhead inference
     if merge:

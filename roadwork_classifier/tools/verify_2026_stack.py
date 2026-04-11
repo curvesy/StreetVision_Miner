@@ -90,7 +90,7 @@ def verify_cradio_hf(image_size: int) -> dict[str, Any]:
         model = None
         used_adaptors = None
         last_error = None
-        for adaptor_names in (["siglip2-g", "dino_v3"], ["siglip2-g", "dino_v3_7b"]):
+        for adaptor_names in (["siglip2-g", "dino_v3_7b"], ["siglip2-g", "dino_v3"]):
             try:
                 cfg = AutoConfig.from_pretrained("nvidia/C-RADIOv4-H", trust_remote_code=True)
                 cfg.adaptor_names = adaptor_names
@@ -131,7 +131,7 @@ def verify_cradio_torchhub(image_size: int) -> dict[str, Any]:
         model = None
         used_adaptors = None
         last_error = None
-        for adaptor_names in (["siglip2-g", "dino_v3"], ["siglip2-g", "dino_v3_7b"]):
+        for adaptor_names in (["siglip2-g", "dino_v3_7b"], ["siglip2-g", "dino_v3"]):
             try:
                 model = torch.hub.load(
                     "NVlabs/RADIO",

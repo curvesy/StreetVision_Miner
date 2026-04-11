@@ -123,12 +123,13 @@ def _build_llrd_param_groups(model, base_lr: float, decay: float, weight_decay: 
             or "pooler" in name
             or "siglip_proj" in name
             or "dinov3_proj" in name
+            or "branch_gate" in name
         ):
             param_groups.append(
                 {
                     "params": [param],
                     "lr": base_lr,
-                    "weight_decay": 0.0 if "bias" in name else weight_decay,
+                    "weight_decay": 0.0 if ("bias" in name or "branch_gate" in name) else weight_decay,
                 }
             )
             assigned.add(id(param))
@@ -323,7 +324,14 @@ def build_trainer(
                 continue
             if "lora_" in name or "lora_magnitude_vector" in name:
                 lora_params.append(param)
-            elif "classifier" in name or "head" in name or "pooler" in name:
+            elif (
+                "classifier" in name
+                or "head" in name
+                or "pooler" in name
+                or "siglip_proj" in name
+                or "dinov3_proj" in name
+                or "branch_gate" in name
+            ):
                 head_params.append(param)
             else:
                 other_params.append(param)

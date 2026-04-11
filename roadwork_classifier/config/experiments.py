@@ -181,7 +181,7 @@ EXPERIMENTS["dinov3h_apex_lr_1e4"] = replace(
     save_top_k=2,
     early_stopping=0,
     soup_strategy="none",
-    init_lora_weights="eva",
+    init_lora_weights="pissa_niter_16",
     mixing_mode="none",
     use_heavy_aug=False,
     crop_scale_min=0.75,
@@ -196,7 +196,7 @@ EXPERIMENTS["dinov3h_apex_lr_2e4"] = replace(
     save_top_k=2,
     early_stopping=0,
     soup_strategy="none",
-    init_lora_weights="eva",
+    init_lora_weights="pissa_niter_16",
     mixing_mode="none",
     use_heavy_aug=False,
     crop_scale_min=0.75,
@@ -280,7 +280,7 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     lora_dropout=0.1,  # Higher dropout for small dataset
     target_modules=["attn.qkv", "attn.proj", "mlp.fc1", "mlp.fc2"],  # RADIO-specific fused targets
     use_rslora=False,
-    init_lora_weights="pissa_niter_16",
+    init_lora_weights="eva",
     # --- Resolution: C-RADIOv4 official 512px ---
     # preprocessor_config.json: crop_size=512, preferred_resolution=512
     # Must be divisible by 16 (patch_size). 518 is INVALID for RADIO.
@@ -324,7 +324,7 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     use_blur=True,
     # --- Pipeline ---
     use_ema=True,
-    ema_decay=0.9985,
+    ema_decay=0.999,
     soup_strategy="uniform",
     save_top_k=8,
     # --- Calibration + TTA ---

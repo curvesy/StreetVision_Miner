@@ -76,6 +76,8 @@ class CRADIOv4Classifier(nn.Module):
         )
         self._active_backend = "hf"
         self._dual_feature_dims: tuple[int, int] | None = None
+        self._siglip_dim_frozen = 0
+        self._dinov3_dim_frozen = 0
 
         self.backbone = self._load_backbone(config)
 
@@ -97,14 +99,22 @@ class CRADIOv4Classifier(nn.Module):
             f"C-RADIOv4-H feature dim: {summary_dim} "
             f"(mode={self.feature_mode}, backend={self._active_backend}, auto-detected)"
         )
+        if self.feature_mode == "dual" and self._dual_feature_dims is None:
+            raise RuntimeError(
+                "C-RADIOv4 dual mode requested, but dual adaptor dimensions were not detected. "
+                f"Backend={self._active_backend}. Check adaptor loading."
+            )
 
         head_dropout = getattr(config, "head_dropout", 0.15)
         num_labels = getattr(config, "num_labels", 2)
 
         self.siglip_proj: nn.Module | None = None
         self.dinov3_proj: nn.Module | None = None
+        self.branch_gate: nn.Parameter | None = None
         if self.feature_mode == "dual" and self._dual_feature_dims is not None:
             siglip_dim, dinov3_dim = self._dual_feature_dims
+            self._siglip_dim_frozen = siglip_dim
+            self._dinov3_dim_frozen = dinov3_dim
             self.siglip_proj = nn.Sequential(
                 nn.LayerNorm(siglip_dim),
                 nn.Linear(siglip_dim, 256),
@@ -115,6 +125,7 @@ class CRADIOv4Classifier(nn.Module):
                 nn.Linear(dinov3_dim, 256),
                 nn.GELU(),
             )
+            self.branch_gate = nn.Parameter(torch.zeros(2))
             self.classifier = nn.Sequential(
                 nn.Dropout(p=0.10),
                 nn.Linear(512, 128),
@@ -142,6 +153,8 @@ class CRADIOv4Classifier(nn.Module):
         if self.dinov3_proj is not None:
             for p in self.dinov3_proj.parameters():
                 p.requires_grad = True
+        if self.branch_gate is not None:
+            self.branch_gate.requires_grad = True
 
     def _load_backbone(self, config: TrainConfig) -> nn.Module:
         """Load C-RADIOv4 using the configured backend, falling back safely."""
@@ -271,11 +284,11 @@ class CRADIOv4Classifier(nn.Module):
             SequenceClassifierOutput with .loss and .logits — same as DINOv3.
         """
         pooled = self.extract_features(pixel_values).float()
-        if self.siglip_proj is not None and self.dinov3_proj is not None:
-            siglip_dim, _ = self._dual_feature_dims or (pooled.shape[-1] // 2, pooled.shape[-1] // 2)
-            siglip_feat = self.siglip_proj(pooled[:, :siglip_dim])
-            dinov3_feat = self.dinov3_proj(pooled[:, siglip_dim:])
-            pooled = torch.cat([siglip_feat, dinov3_feat], dim=-1)
+        if self.siglip_proj is not None and self.dinov3_proj is not None and self.branch_gate is not None:
+            siglip_feat = self.siglip_proj(pooled[:, : self._siglip_dim_frozen])
+            dinov3_feat = self.dinov3_proj(pooled[:, self._siglip_dim_frozen :])
+            gate = torch.softmax(self.branch_gate, dim=0)
+            pooled = torch.cat([gate[0] * siglip_feat, gate[1] * dinov3_feat], dim=-1)
 
         logits = self.classifier(pooled)
 
