@@ -46,9 +46,10 @@ def _find_input_grad_stem(backbone: nn.Module) -> nn.Module | None:
         from .cradiov4 import _get_vit as _get_cradiov4_vit
 
         vit = _get_cradiov4_vit(backbone)
-        patch_embed = getattr(vit, "patch_embed", None)
-        if isinstance(patch_embed, nn.Module):
-            return patch_embed
+        for attr in ("patch_generator", "patch_embed", "embeddings", "conv_proj"):
+            stem = getattr(vit, attr, None)
+            if isinstance(stem, nn.Module):
+                return stem
     except Exception as exc:
         print(f"[InputGradHook] Warning: C-RADIO vision-stem lookup failed ({exc}); falling back.")
 
@@ -66,7 +67,7 @@ def _find_input_grad_stem(backbone: nn.Module) -> nn.Module | None:
             continue
         seen.add(id(module))
 
-        for attr in ("patch_embed", "embeddings", "conv_proj"):
+        for attr in ("patch_generator", "patch_embed", "embeddings", "conv_proj"):
             stem = getattr(module, attr, None)
             stem_name = f"{type(stem).__name__} {attr}".lower() if isinstance(stem, nn.Module) else ""
             if isinstance(stem, nn.Module) and "text" not in stem_name and "token" not in stem_name:
@@ -79,7 +80,7 @@ def _find_input_grad_stem(backbone: nn.Module) -> nn.Module | None:
 
     for name, module in backbone.named_modules():
         lowered = name.lower()
-        if lowered.endswith(("patch_embed", "embeddings", "conv_proj")) and "text" not in lowered and "token" not in lowered:
+        if lowered.endswith(("patch_generator", "patch_embed", "embeddings", "conv_proj")) and "text" not in lowered and "token" not in lowered:
             return module
 
     return None
