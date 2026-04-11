@@ -196,7 +196,14 @@ def uniform_soup_peft(
     
     head_path = Path(checkpoint_dirs[0]) / "classifier_head.pt"
     head_state = torch.load(head_path, weights_only=True)
-    head_weights = {k: v.clone().float() for k, v in head_state["classifier"].items()}
+    head_weights = {
+        "classifier": {k: v.clone().float() for k, v in head_state["classifier"].items()}
+    }
+    for key in ("siglip_proj", "dinov3_proj"):
+        if key in head_state:
+            head_weights[key] = {k: v.clone().float() for k, v in head_state[key].items()}
+    if "branch_gate" in head_state:
+        head_weights["branch_gate"] = head_state["branch_gate"].clone().float()
     
     # Sum remaining checkpoints
     for ckpt_dir in checkpoint_dirs[1:]:
@@ -207,22 +214,39 @@ def uniform_soup_peft(
         
         head_path = Path(ckpt_dir) / "classifier_head.pt"
         head_state = torch.load(head_path, weights_only=True)
-        for k in head_weights:
-            head_weights[k] += head_state["classifier"][k].float()
+        for key, value in head_weights.items():
+            if key == "branch_gate":
+                if "branch_gate" in head_state:
+                    head_weights["branch_gate"] += head_state["branch_gate"].float()
+                continue
+            if key not in head_state:
+                continue
+            for k in value:
+                value[k] += head_state[key][k].float()
     
     # Divide by count
     n = len(checkpoint_dirs)
     for k in adapter_weights:
         adapter_weights[k] /= n
-    for k in head_weights:
-        head_weights[k] /= n
+    for key, value in head_weights.items():
+        if key == "branch_gate":
+            head_weights["branch_gate"] /= n
+            continue
+        for k in value:
+            value[k] /= n
     
     # Load averaged weights
     model.backbone.load_state_dict(
         {**model.backbone.state_dict(), **adapter_weights},
         strict=False
     )
-    model.classifier.load_state_dict(head_weights)
+    model.classifier.load_state_dict(head_weights["classifier"])
+    if "siglip_proj" in head_weights and hasattr(model, "siglip_proj") and model.siglip_proj is not None:
+        model.siglip_proj.load_state_dict(head_weights["siglip_proj"])
+    if "dinov3_proj" in head_weights and hasattr(model, "dinov3_proj") and model.dinov3_proj is not None:
+        model.dinov3_proj.load_state_dict(head_weights["dinov3_proj"])
+    if "branch_gate" in head_weights and hasattr(model, "branch_gate") and model.branch_gate is not None:
+        model.branch_gate.data.copy_(head_weights["branch_gate"].to(model.branch_gate.device))
     
     print(f"Uniform PEFT soup: averaged {len(checkpoint_dirs)} checkpoints")
 
@@ -248,7 +272,7 @@ def greedy_soup_peft(
     best_val = -float("inf")
     included = []
     soup_adapter_weights: dict[str, torch.Tensor] | None = None
-    soup_head_weights: dict[str, torch.Tensor] | None = None
+    soup_head_weights: dict[str, dict[str, torch.Tensor] | torch.Tensor] | None = None
     
     print(f"Starting greedy PEFT soup with {len(checkpoint_dirs)} checkpoints...")
     
@@ -263,7 +287,12 @@ def greedy_soup_peft(
         # Load classifier head
         head_path = Path(ckpt_dir) / "classifier_head.pt"
         head_state = torch.load(head_path, weights_only=True)
-        head_weights = head_state["classifier"]
+        head_weights: dict[str, dict[str, torch.Tensor] | torch.Tensor] = {"classifier": head_state["classifier"]}
+        for key in ("siglip_proj", "dinov3_proj"):
+            if key in head_state:
+                head_weights[key] = head_state[key]
+        if "branch_gate" in head_state:
+            head_weights["branch_gate"] = head_state["branch_gate"]
         
         if soup_adapter_weights is None:
             # First checkpoint
@@ -275,7 +304,13 @@ def greedy_soup_peft(
                 {**model.backbone.state_dict(), **adapter_weights},
                 strict=False
             )
-            model.classifier.load_state_dict(head_weights)
+            model.classifier.load_state_dict(head_weights["classifier"])
+            if "siglip_proj" in head_weights and hasattr(model, "siglip_proj") and model.siglip_proj is not None:
+                model.siglip_proj.load_state_dict(head_weights["siglip_proj"])
+            if "dinov3_proj" in head_weights and hasattr(model, "dinov3_proj") and model.dinov3_proj is not None:
+                model.dinov3_proj.load_state_dict(head_weights["dinov3_proj"])
+            if "branch_gate" in head_weights and hasattr(model, "branch_gate") and model.branch_gate is not None:
+                model.branch_gate.data.copy_(head_weights["branch_gate"].to(model.branch_gate.device))
             
             best_val = val_fn(model)
             included.append(ckpt_dir)
@@ -286,17 +321,30 @@ def greedy_soup_peft(
                 k: (soup_adapter_weights[k] * len(included) + adapter_weights[k]) / (len(included) + 1)
                 for k in soup_adapter_weights
             }
-            trial_head = {
-                k: (soup_head_weights[k] * len(included) + head_weights[k]) / (len(included) + 1)
-                for k in soup_head_weights
-            }
+            trial_head: dict[str, dict[str, torch.Tensor] | torch.Tensor] = {}
+            for key, value in soup_head_weights.items():
+                if key == "branch_gate":
+                    if key in head_weights:
+                        trial_head[key] = (value * len(included) + head_weights[key]) / (len(included) + 1)
+                    continue
+                if key in head_weights:
+                    trial_head[key] = {
+                        k: (value[k] * len(included) + head_weights[key][k]) / (len(included) + 1)
+                        for k in value
+                    }
             
             # Load trial weights
             model.backbone.load_state_dict(
                 {**model.backbone.state_dict(), **trial_adapter},
                 strict=False
             )
-            model.classifier.load_state_dict(trial_head)
+            model.classifier.load_state_dict(trial_head["classifier"])
+            if "siglip_proj" in trial_head and hasattr(model, "siglip_proj") and model.siglip_proj is not None:
+                model.siglip_proj.load_state_dict(trial_head["siglip_proj"])
+            if "dinov3_proj" in trial_head and hasattr(model, "dinov3_proj") and model.dinov3_proj is not None:
+                model.dinov3_proj.load_state_dict(trial_head["dinov3_proj"])
+            if "branch_gate" in trial_head and hasattr(model, "branch_gate") and model.branch_gate is not None:
+                model.branch_gate.data.copy_(trial_head["branch_gate"].to(model.branch_gate.device))
             
             score = val_fn(model)
             
@@ -312,7 +360,13 @@ def greedy_soup_peft(
                     {**model.backbone.state_dict(), **soup_adapter_weights},
                     strict=False
                 )
-                model.classifier.load_state_dict(soup_head_weights)
+                model.classifier.load_state_dict(soup_head_weights["classifier"])
+                if "siglip_proj" in soup_head_weights and hasattr(model, "siglip_proj") and model.siglip_proj is not None:
+                    model.siglip_proj.load_state_dict(soup_head_weights["siglip_proj"])
+                if "dinov3_proj" in soup_head_weights and hasattr(model, "dinov3_proj") and model.dinov3_proj is not None:
+                    model.dinov3_proj.load_state_dict(soup_head_weights["dinov3_proj"])
+                if "branch_gate" in soup_head_weights and hasattr(model, "branch_gate") and model.branch_gate is not None:
+                    model.branch_gate.data.copy_(soup_head_weights["branch_gate"].to(model.branch_gate.device))
                 print(f"  Skipped: {Path(ckpt_dir).name} -> {score:.4f} (worse)")
     
     print(f"Greedy PEFT soup: included {len(included)}/{len(checkpoint_dirs)}")
