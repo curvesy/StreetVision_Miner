@@ -37,6 +37,14 @@ PREFERRED_TARGET_CANDIDATES = [
 ]
 
 
+def _find_module_path(root: nn.Module, target: nn.Module) -> str | None:
+    """Return the named_modules path for a child module by identity."""
+    for name, module in root.named_modules():
+        if module is target:
+            return name
+    return None
+
+
 def _find_input_grad_stem(backbone: nn.Module) -> tuple[nn.Module | None, str | None]:
     """Find the input/patch embedding module for PEFT checkpointing hooks."""
     # C-RADIOv4 TorchHub path: prefer the actual timm vision patch embed.
@@ -100,6 +108,24 @@ def resolve_target_modules(backbone: nn.Module, target_modules: str | list[str])
         Resolved target modules list or "all-linear"
     """
     if isinstance(target_modules, list):
+        # C-RADIOv4 explicit suffixes like ["attn.qkv", "attn.proj", ...] should
+        # only target the vision transformer blocks, not adaptor text-model MLPs.
+        try:
+            from .cradiov4 import _get_vit as _get_cradiov4_vit
+
+            vit = _get_cradiov4_vit(backbone)
+            vit_path = _find_module_path(backbone, vit)
+            if vit_path:
+                exact = []
+                for name, module in vit.named_modules():
+                    if not isinstance(module, nn.Linear):
+                        continue
+                    if any(name.endswith(suffix) for suffix in target_modules):
+                        exact.append(f"{vit_path}.{name}")
+                if exact:
+                    return exact
+        except Exception:
+            pass
         return target_modules
 
     if target_modules == "all-linear":
