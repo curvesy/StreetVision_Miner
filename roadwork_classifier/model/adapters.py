@@ -118,14 +118,20 @@ def resolve_target_modules(backbone: nn.Module, target_modules: str | list[str])
             if vit_path:
                 exact = []
                 for name, module in vit.named_modules():
-                    if not isinstance(module, nn.Linear):
+                    del module
+                    if not name:
                         continue
                     if any(name.endswith(suffix) for suffix in target_modules):
                         exact.append(f"{vit_path}.{name}")
                 if exact:
                     return exact
+                raise RuntimeError(
+                    f"C-RADIO target resolution found vision transformer at '{vit_path}' "
+                    f"but could not resolve explicit targets {target_modules} inside it."
+                )
         except Exception:
-            pass
+            if any(suffix.startswith("attn.") or suffix.startswith("mlp.") for suffix in target_modules):
+                raise
         return target_modules
 
     if target_modules == "all-linear":
@@ -224,6 +230,7 @@ def apply_adapter(model: DINOv3Classifier, config: TrainConfig) -> DINOv3Classif
         lora_alpha=config.lora_alpha,
         lora_dropout=config.lora_dropout,
         target_modules=resolved,
+        exclude_modules=["text_model"],
         bias="none",
         use_dora=(config.adapter_method == "dora"),
         use_rslora=use_rslora,
@@ -244,6 +251,18 @@ def apply_adapter(model: DINOv3Classifier, config: TrainConfig) -> DINOv3Classif
     else:
         # EVA, default, loftq — safe with low_cpu_mem_usage (reduces peak RAM ~30-40%)
         model.backbone = get_peft_model(model.backbone, adapter_config, low_cpu_mem_usage=True)
+
+    text_lora = [
+        name
+        for name, param in model.backbone.named_parameters()
+        if ("lora_" in name or "lora_magnitude_vector" in name) and ".text_model." in name and param.requires_grad
+    ]
+    if text_lora:
+        raise RuntimeError(
+            "PEFT target resolution attached trainable LoRA params to SigLIP text adaptor layers, "
+            "which are outside the image-only C-RADIO path. Example targets: "
+            f"{text_lora[:3]}"
+        )
 
     # 4. enable_input_require_grads AFTER get_peft_model (PEFT docs + issue #1142).
     # HF backbones expose this method. C-RADIOv4 TorchHub is timm-style, so hook

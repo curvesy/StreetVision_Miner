@@ -19,6 +19,7 @@ import argparse
 import json
 import sys
 import dataclasses
+import gc
 from pathlib import Path
 from typing import Optional
 
@@ -278,6 +279,16 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
             json.dump({"passed": True, "metrics": smoke_metrics}, f, indent=2)
 
         print("Smoke test passed!")
+        # Release smoke-stage allocations before building a fresh Stage 1 model.
+        del smoke_metrics
+        del trainer
+        del smoke_model
+        del model
+        del processor
+        del smoke_config
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
         if smoke_test_only:
             return
