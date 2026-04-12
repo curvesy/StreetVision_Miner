@@ -1,0 +1,25 @@
+{
+  "stage": "smoke",
+  "trainable_lora_tensors": 382,
+  "frozen_lora_tensors": 0,
+  "first_trainable": [
+    "base_model.model.model.blocks.0.attn.qkv.lora_A.default.weight",
+    "base_model.model.model.blocks.0.attn.qkv.lora_B.default.weight",
+    "base_model.model.model.blocks.0.attn.proj.lora_A.default.weight",
+    "base_model.model.model.blocks.0.attn.proj.lora_B.default.weight",
+    "base_model.model.model.blocks.0.mlp.fc1.lora_A.default.weight"
+  ],
+  "first_frozen": [],
+  "hook_target": "VisionTransformer.patch_generator",
+  "active_backend": "torchhub",
+  "active_adaptor_names": [
+    "siglip2-g",
+    "dino_v3_7b"
+  ],
+  "feature_mode": "dual",
+  "summary_dim": 5632,
+  "dual_feature_dims": [
+    1536,
+    4096
+  ]
+}
