@@ -351,11 +351,21 @@ def build_trainer(
             param_groups.append({"params": other_params, "lr": learning_rate, "weight_decay": config.weight_decay})
 
         if param_groups:
+            if config.adapter_method != "none" and not lora_params:
+                raise RuntimeError(
+                    "Stage 1 PEFT optimizer construction failed: zero LoRA params in optimizer groups. "
+                    "Aborting instead of running an invalid PEFT job."
+                )
             optimizer = torch.optim.AdamW(param_groups, lr=learning_rate, eps=config.adam_epsilon)
             optimizers = (optimizer, None)
             print(
                 f"Stage 1 param groups: lora={len(lora_params)}, head={len(head_params)}, "
                 f"other={len(other_params)}, head_lr={learning_rate * config.lr_head_multiplier:.2e}"
+            )
+        elif config.adapter_method != "none":
+            raise RuntimeError(
+                "Stage 1 PEFT optimizer construction failed: no parameter groups were created. "
+                "Aborting instead of running an invalid PEFT job."
             )
 
     # Inject loss into model so forward() computes it — Trainer-native pattern

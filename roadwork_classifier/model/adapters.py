@@ -37,7 +37,7 @@ PREFERRED_TARGET_CANDIDATES = [
 ]
 
 
-def _find_input_grad_stem(backbone: nn.Module) -> nn.Module | None:
+def _find_input_grad_stem(backbone: nn.Module) -> tuple[nn.Module | None, str | None]:
     """Find the input/patch embedding module for PEFT checkpointing hooks."""
     # C-RADIOv4 TorchHub path: prefer the actual timm vision patch embed.
     # Generic HF helpers like get_input_embeddings() can point at text/token
@@ -49,7 +49,7 @@ def _find_input_grad_stem(backbone: nn.Module) -> nn.Module | None:
         for attr in ("patch_generator", "patch_embed", "embeddings", "conv_proj"):
             stem = getattr(vit, attr, None)
             if isinstance(stem, nn.Module):
-                return stem
+                return stem, f"{type(vit).__name__}.{attr}"
     except Exception as exc:
         print(f"[InputGradHook] Warning: C-RADIO vision-stem lookup failed ({exc}); falling back.")
 
@@ -57,7 +57,7 @@ def _find_input_grad_stem(backbone: nn.Module) -> nn.Module | None:
         stem = backbone.get_input_embeddings()
         stem_name = type(stem).__name__.lower() if isinstance(stem, nn.Module) else ""
         if isinstance(stem, nn.Module) and "text" not in stem_name and "token" not in stem_name:
-            return stem
+            return stem, "get_input_embeddings()"
 
     seen: set[int] = set()
     queue: list[nn.Module] = [backbone]
@@ -71,7 +71,7 @@ def _find_input_grad_stem(backbone: nn.Module) -> nn.Module | None:
             stem = getattr(module, attr, None)
             stem_name = f"{type(stem).__name__} {attr}".lower() if isinstance(stem, nn.Module) else ""
             if isinstance(stem, nn.Module) and "text" not in stem_name and "token" not in stem_name:
-                return stem
+                return stem, f"{type(module).__name__}.{attr}"
 
         for attr in ("base_model", "model", "vision_model"):
             child = getattr(module, attr, None)
@@ -81,9 +81,9 @@ def _find_input_grad_stem(backbone: nn.Module) -> nn.Module | None:
     for name, module in backbone.named_modules():
         lowered = name.lower()
         if lowered.endswith(("patch_generator", "patch_embed", "embeddings", "conv_proj")) and "text" not in lowered and "token" not in lowered:
-            return module
+            return module, name
 
-    return None
+    return None, None
 
 
 def resolve_target_modules(backbone: nn.Module, target_modules: str | list[str]) -> list[str] | str:
@@ -225,10 +225,11 @@ def apply_adapter(model: DINOv3Classifier, config: TrainConfig) -> DINOv3Classif
     if callable(getattr(model.backbone, "enable_input_require_grads", None)):
         model.backbone.enable_input_require_grads()
     else:
-        stem = _find_input_grad_stem(model.backbone)
+        stem, stem_path = _find_input_grad_stem(model.backbone)
 
         if stem is not None:
             hook_fired = False
+            model._input_grad_hook_target = stem_path or type(stem).__name__
 
             def _make_inputs_require_grad(module, inputs, output):
                 nonlocal hook_fired
@@ -250,7 +251,7 @@ def apply_adapter(model: DINOv3Classifier, config: TrainConfig) -> DINOv3Classif
                     output[0].requires_grad_(True)
 
             stem.register_forward_hook(_make_inputs_require_grad)
-            print(f"Registered manual input-grad hook on {type(stem).__name__}.")
+            print(f"Registered manual input-grad hook on {stem_path or type(stem).__name__} ({type(stem).__name__}).")
         else:
             print("Warning: no input embedding stem found; gradient checkpointing may fail.")
 

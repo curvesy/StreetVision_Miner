@@ -410,6 +410,55 @@ EXPERIMENTS["cradiov4h_apex_lr_2e4"] = replace(
     val_model_split=0.10,
 )
 
+# -----------------------------------------------------------------------------
+# 6b. C-RADIOv4 PROOF RUN
+#     Strict local/GPU proof that PEFT is actually alive:
+#       - dual TorchHub path
+#       - no Stage 2
+#       - no soup
+#       - no heavy aug
+#       - short run
+# -----------------------------------------------------------------------------
+EXPERIMENTS["cradiov4h_proof"] = replace(
+    EXPERIMENTS["cradiov4h_apex_lr_5e5"],
+    run_name="cradiov4h_proof",
+    epochs_smoke=1,
+    epochs_peft=2,
+    epochs_partial=0,
+    save_top_k=1,
+    early_stopping=0,
+    soup_strategy="none",
+    use_ema=False,
+    use_calibration=False,
+    tta_eval="none",
+    tta_infer="none",
+    local_data_dir="clean_dataset",
+)
+
+EXPERIMENTS["cradiov4h_qkvproj_proof"] = replace(
+    EXPERIMENTS["cradiov4h_proof"],
+    run_name="cradiov4h_qkvproj_proof",
+    target_modules=["attn.qkv", "attn.proj"],
+)
+
+EXPERIMENTS["cradiov4h_dora_qkvproj_r32_proof"] = replace(
+    EXPERIMENTS["cradiov4h_proof"],
+    run_name="cradiov4h_dora_qkvproj_r32_proof",
+    adapter_method="dora",
+    lora_r=32,
+    lora_alpha=64,
+    target_modules=["attn.qkv", "attn.proj"],
+)
+
+EXPERIMENTS["cradiov4h_lora_qkvproj_r32_proof"] = replace(
+    EXPERIMENTS["cradiov4h_proof"],
+    run_name="cradiov4h_lora_qkvproj_r32_proof",
+    adapter_method="lora",
+    lora_r=32,
+    lora_alpha=64,
+    target_modules=["attn.qkv", "attn.proj"],
+)
+
 EXPERIMENTS["cradiov4h_apex_poly_lr_1e4"] = replace(
     EXPERIMENTS["cradiov4h_apex_lr_1e4"],
     run_name="cradiov4h_apex_poly_lr_1e4",

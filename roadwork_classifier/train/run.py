@@ -124,6 +124,42 @@ def _check_smoke_passed(metrics: dict, config: TrainConfig, model) -> bool:
     return True
 
 
+def _assert_peft_trainability(model, run_dir: Path, stage: str) -> None:
+    """Fail fast if a PEFT stage has no trainable LoRA tensors."""
+    backbone = getattr(model, "backbone", model)
+    trainable_lora = []
+    frozen_lora = []
+
+    for name, param in backbone.named_parameters():
+        if "lora_A" in name or "lora_B" in name or "lora_magnitude_vector" in name:
+            if param.requires_grad:
+                trainable_lora.append(name)
+            else:
+                frozen_lora.append(name)
+
+    summary = {
+        "stage": stage,
+        "trainable_lora_tensors": len(trainable_lora),
+        "frozen_lora_tensors": len(frozen_lora),
+        "first_trainable": trainable_lora[:5],
+        "first_frozen": frozen_lora[:5],
+        "hook_target": getattr(model, "_input_grad_hook_target", None),
+        "active_backend": getattr(model, "_active_backend", None),
+        "active_adaptor_names": getattr(model, "_active_adaptor_names", None),
+        "feature_mode": getattr(model, "feature_mode", None),
+        "summary_dim": getattr(model, "_summary_dim", None),
+        "dual_feature_dims": getattr(model, "_dual_feature_dims", None),
+    }
+    with open(run_dir / f"peft_preflight_{stage}.json", "w") as f:
+        json.dump(summary, f, indent=2)
+
+    if not trainable_lora:
+        raise RuntimeError(
+            f"PEFT preflight failed for stage '{stage}': no trainable LoRA tensors found. "
+            f"Frozen examples: {frozen_lora[:3]}"
+        )
+
+
 def _save_full_model(model, path: Path) -> None:
     """Save full model state (backbone + classifier) after merge."""
     path.mkdir(parents=True, exist_ok=True)
@@ -218,6 +254,8 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         print("\n=== Stage 0: Smoke Test ===")
 
         smoke_model = apply_adapter(model, config) if config.adapter_method != "none" else model
+        if config.adapter_method != "none":
+            _assert_peft_trainability(smoke_model, run_dir, "smoke")
 
         smoke_config = dataclasses.replace(
             config,
@@ -265,6 +303,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         processor, model = build_model(config)  # Fresh model
         if config.adapter_method != "none":
             model = apply_adapter(model, config)
+            _assert_peft_trainability(model, run_dir, "stage1")
         # else: full fine-tune — backbone stays unfrozen, all params train
 
         # EVA LoRA: Data-driven SVD initialization (fast 512-sample subset mode)
