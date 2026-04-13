@@ -23,6 +23,7 @@ import sys
 import dataclasses
 import gc
 import os
+import shutil
 import time
 from pathlib import Path
 from typing import Optional
@@ -34,13 +35,6 @@ from torch.utils.data import DataLoader
 # Enable TF32 for faster training
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
-
-# If torch.compile/inductor hits an internal bug (e.g. PEFT + DINOv3 embeddings),
-# fall back to eager mode instead of crashing the entire run.
-# This is PyTorch's official recommendation for production training.
-import torch._dynamo
-
-torch._dynamo.config.suppress_errors = True
 
 from ..config.experiments import get_experiment
 from ..config.base import TrainConfig
@@ -170,6 +164,90 @@ def _log_memory_snapshot(run_dir: Path, stage: str, label: str) -> None:
     )
 
 
+def _check_lp_passed(metrics: dict, min_mcc: float = 0.10, max_loss: float = 5.0) -> bool:
+    """Loose LP gate that only catches obvious head divergence."""
+    mcc = metrics.get("eval_mcc")
+    loss = metrics.get("eval_loss")
+    if mcc is None or loss is None:
+        print("[LP Gate] FAIL: missing eval_mcc or eval_loss in LP metrics.")
+        return False
+    if mcc < min_mcc:
+        print(f"[LP Gate] FAIL: eval_mcc={mcc:.4f} < {min_mcc:.2f}.")
+        return False
+    if loss > max_loss:
+        print(f"[LP Gate] FAIL: eval_loss={loss:.4f} > {max_loss:.2f}.")
+        return False
+    print(f"[LP Gate] PASS: eval_mcc={mcc:.4f}, eval_loss={loss:.4f}")
+    return True
+
+
+def _check_disk_for_stage2(run_dir: Path, config: TrainConfig) -> None:
+    """Fail fast if Stage 2 soup is likely to exhaust disk."""
+    if config.soup_strategy == "none":
+        return
+
+    backbone_key = config.backbone_type
+    model_gb = {
+        "dinov3": 3.5,
+        "cradiov4": 3.5,
+        "siglip2": 1.8,
+    }.get(backbone_key, 3.5)
+    peak_gb = (config.save_top_k + 1) * model_gb
+    needed_gb = peak_gb + 5.0
+    free_gb = shutil.disk_usage(run_dir).free / (1024**3)
+    print(
+        f"[DiskPreflight] backbone={backbone_key}, save_top_k={config.save_top_k}, "
+        f"peak_need={needed_gb:.1f}GB, free={free_gb:.1f}GB"
+    )
+    if free_gb < needed_gb:
+        raise RuntimeError(
+            f"Disk preflight failed for Stage 2 soup: need ~{needed_gb:.1f}GB, "
+            f"only {free_gb:.1f}GB free under {run_dir}."
+        )
+
+
+def _checkpoint_has_any_weights(ckpt_path: Path, expect_peft: bool) -> bool:
+    """Accept only checkpoint weight formats appropriate for the stage."""
+    if expect_peft:
+        if not (ckpt_path / "adapter_config.json").exists():
+            return False
+        peft_weight_files = ["adapter_model.safetensors", "adapter_model.bin"]
+        return any((ckpt_path / fname).exists() and (ckpt_path / fname).stat().st_size > 1024 for fname in peft_weight_files)
+
+    direct_weight_files = ["model.safetensors", "pytorch_model.bin"]
+    if any((ckpt_path / fname).exists() and (ckpt_path / fname).stat().st_size > 1024 for fname in direct_weight_files):
+        return True
+    sharded_patterns = ["model-*-of-*.safetensors", "pytorch_model-*-of-*.bin"]
+    for pattern in sharded_patterns:
+        matches = [p for p in ckpt_path.glob(pattern) if p.stat().st_size > 1024]
+        if matches:
+            return True
+    return False
+
+
+def _is_valid_checkpoint(ckpt_path: Path, expect_peft: bool = False) -> bool:
+    """Return True only for checkpoints that are plausibly resumable."""
+    required_files = ["trainer_state.json", "optimizer.pt"]
+    for fname in required_files:
+        if not (ckpt_path / fname).exists():
+            print(f"[CheckpointValidation] Missing {fname} in {ckpt_path.name} — skip")
+            return False
+    if not _checkpoint_has_any_weights(ckpt_path, expect_peft=expect_peft):
+        print(f"[CheckpointValidation] No valid weight file in {ckpt_path.name} — skip")
+        return False
+    return True
+
+
+def _find_latest_checkpoint(run_dir: Path, expect_peft: bool = False) -> str | None:
+    """Find the latest valid checkpoint-N directory for resume."""
+    ckpts = sorted(run_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[1]), reverse=True)
+    for ckpt in ckpts:
+        if _is_valid_checkpoint(ckpt, expect_peft=expect_peft):
+            return str(ckpt)
+        print(f"[CheckpointValidation] Skipping corrupt/incomplete checkpoint: {ckpt.name}")
+    return None
+
+
 def _check_smoke_passed(metrics: dict, config: TrainConfig, model) -> bool:
     """Verify smoke test results."""
     checks = [
@@ -242,12 +320,6 @@ def _load_full_model(model, path: Path) -> None:
     print(f"Loaded full model from {path}")
 
 
-def _find_latest_checkpoint(run_dir: Path) -> str | None:
-    """Find the latest checkpoint-N directory for resume."""
-    ckpts = sorted(run_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[1]))
-    return str(ckpts[-1]) if ckpts else None
-
-
 def train(config: TrainConfig, smoke_test_only: bool = False):
     """Run full training pipeline with resume support.
 
@@ -284,6 +356,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
     # === Build model ===
     print("Building model...")
     processor, model = build_model(config)
+    _log_memory_snapshot(run_dir, "model_init", "post_build")
 
     # === Build transforms ===
     size = config.image_size
@@ -383,13 +456,17 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         _log_memory_snapshot(run_dir, "lp", "pre_build")
 
         processor, lp_model = build_model(config)
+        _log_memory_snapshot(run_dir, "lp", "post_build")
         freeze_backbone(lp_model)
 
-        lp_trainer = build_trainer(lp_model, config, ds["train"], ds["val_model"], compute_metrics, stage="lp")
+        lp_config = dataclasses.replace(config, run_name=f"{config.run_name}_lp")
+        lp_trainer = build_trainer(lp_model, lp_config, ds["train"], ds["val_model"], compute_metrics, stage="lp")
         _log_memory_snapshot(run_dir, "lp", "pre_train")
         lp_trainer.train()
         lp_metrics = lp_trainer.evaluate(eval_dataset=ds["val_model"])
         _log_memory_snapshot(run_dir, "lp", "post_eval")
+        if not _check_lp_passed(lp_metrics):
+            raise RuntimeError("LP warmup failed sanity gate. Aborting before Stage 1.")
 
         torch.save(_capture_head_state(lp_model), lp_head_path)
         with open(run_dir / "val_metrics_lp.json", "w") as f:
@@ -407,6 +484,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         del lp_trainer
         del lp_model
         del processor
+        del lp_config
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -422,6 +500,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         _log_memory_snapshot(run_dir, "stage1", "pre_build")
 
         processor, model = build_model(config)  # Fresh model
+        _log_memory_snapshot(run_dir, "stage1", "post_build")
         if lp_head_path.exists():
             _load_head_state(model, torch.load(lp_head_path, weights_only=True))
             print(f"Loaded LP head warmup from {lp_head_path}")
@@ -455,6 +534,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
                 )
 
                 run_eva(model, eva_loader, config)
+                _log_memory_snapshot(run_dir, "stage1", "post_eva_init")
                 print("EVA initialization complete")
 
             except Exception as e:
@@ -463,7 +543,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         trainer = build_trainer(model, config, ds["train"], ds["val_model"], compute_metrics, stage="peft")
         _log_memory_snapshot(run_dir, "stage1", "pre_train")
 
-        resume_ckpt = _find_latest_checkpoint(run_dir)
+        resume_ckpt = _find_latest_checkpoint(run_dir, expect_peft=(config.adapter_method != "none"))
         if resume_ckpt:
             print(f"Resuming from {resume_ckpt}")
         else:
@@ -514,6 +594,8 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         print(f"\n=== Stage 2: Unfreeze {n_desc} blocks ===")
         _log_memory_snapshot(run_dir, "stage2", "pre_unfreeze")
 
+        _check_disk_for_stage2(run_dir, config)
+
         unfreeze_last_n_blocks(model, config.unfreeze_last_n)
 
         partial_config = dataclasses.replace(
@@ -524,7 +606,11 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
             mixing_mode="none",  # CutMix/MixUp destabilizes Stage 2 full FT (soft labels prevent sharp boundaries)
             use_heavy_aug=False,  # Lighter aug for Stage 2 — cleaner backbone gradients with only 6 unfrozen blocks
             crop_scale_min=0.75,  # Less aggressive crop during partial unfreeze
-            lr_scheduler="cosine",  # Stage 2: cosine decay appropriate for longer unfrozen training
+            # NOTE: Stage 2 intentionally uses cosine regardless of config.lr_scheduler.
+            # WSD is for Stage 1 adapter-only training. Stage 2 activates unfrozen
+            # backbone blocks and needs a smoother decay than WSD's sharp cooldown.
+            # The *_lpft_wsd experiment name refers to WSD in Stage 1 only.
+            lr_scheduler="cosine",
         )
 
         partial_dir = Path(config.output_root) / f"{config.run_name}_partial"
@@ -550,6 +636,8 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
                 def on_evaluate(self, args, state, control, metrics=None, **kwargs):
                     mcc = (metrics or {}).get("eval_mcc", 0.0)
                     ep = int(round(state.epoch))
+                    if ep % 2 != 0 and ep != int(round(args.num_train_epochs)):
+                        return
                     ckpt_path = self.soup_dir / f"epoch_{ep:03d}"
                     _save_full_model(self._model, ckpt_path)
                     self.checkpoints.append((mcc, ckpt_path))
@@ -566,7 +654,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
             soup_saver = _Stage2SoupSaver(model, run_dir / "stage2_soup_ckpts", keep_top_k=config.save_top_k)
             trainer.add_callback(soup_saver)
 
-        resume_ckpt = _find_latest_checkpoint(partial_dir)
+        resume_ckpt = _find_latest_checkpoint(partial_dir, expect_peft=False)
         if resume_ckpt:
             print(f"Resuming Stage 2 from {resume_ckpt}")
         trainer.train(resume_from_checkpoint=resume_ckpt)
@@ -583,10 +671,12 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
             print(f"\n=== Stage 2 Model Soup (uniform, {len(stage2_soup_paths)} checkpoints) ===")
             try:
                 uniform_soup_full(model, stage2_soup_paths)
+                _log_memory_snapshot(run_dir, "soup", "post_stage2_soup")
             except Exception as e:
                 print(f"Stage 2 soup failed (continuing without): {e}")
 
         _save_full_model(model, run_dir / "stage2_partial")
+        _log_memory_snapshot(run_dir, "stage2", "post_full_model_save")
 
         val_metrics = trainer.evaluate(eval_dataset=ds["val_model"])
         _log_memory_snapshot(run_dir, "stage2", "post_eval")
@@ -625,15 +715,15 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
                         evaluator = Evaluator(m, processor, config)
                         logits, labels, _ = evaluator.collect_logits(ds["val_model"])
                         probs = _softmax(logits)[:, 1]
-                        from sklearn.metrics import matthews_corrcoef
-
-                        best_mcc = 0.0
+                        best_reward = -float("inf")
                         for t in np.arange(0.3, 0.7, 0.01):
                             preds = (probs > t).astype(int)
-                            mcc = matthews_corrcoef(labels, preds)
-                            if mcc > best_mcc:
-                                best_mcc = mcc
-                        return best_mcc
+                            tp = int(((preds == 1) & (labels == 1)).sum())
+                            fp = int(((preds == 1) & (labels == 0)).sum())
+                            reward = tp - 0.5 * fp
+                            if reward > best_reward:
+                                best_reward = reward
+                        return best_reward
 
                     included = greedy_soup_peft(model, ckpt_dirs, val_fn)
                     print(f"Greedy soup: {len(included)}/{len(ckpt_dirs)} checkpoints")
@@ -641,6 +731,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
                 else:  # uniform
                     uniform_soup_peft(model, ckpt_dirs)
                     print(f"Uniform soup: {len(ckpt_dirs)} checkpoints")
+                _log_memory_snapshot(run_dir, "soup", "post_soup")
 
                 soup_dir = run_dir / "soup"
                 soup_dir.mkdir(exist_ok=True)
@@ -758,8 +849,17 @@ def evaluate_run(run_dir: str, split: str = "test"):
     processor, model = build_model(config)
 
     # Load best available checkpoint — Stage2 > Soup > Stage1
+    stage2_sentinel = run_dir / "stage2_complete.json"
     stage2_path = run_dir / "stage2_partial" / "full_model.pt"
-    if stage2_path.exists():
+    if stage2_sentinel.exists():
+        if not stage2_path.exists():
+            raise FileNotFoundError(
+                f"Stage 2 sentinel exists but artifact is missing: {stage2_path}. "
+                "Do not silently fall back to Stage 1 artifacts."
+            )
+        print(f"Loading Stage 2 merged model from {stage2_path}")
+        _load_full_model(model, run_dir / "stage2_partial")
+    elif stage2_path.exists():
         print(f"Loading Stage 2 merged model from {stage2_path}")
         _load_full_model(model, run_dir / "stage2_partial")
     elif (run_dir / "soup").exists():
