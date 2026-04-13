@@ -630,3 +630,118 @@ After training: AdapterSoup/Core Space merge across LR grid checkpoints → eval
 - **FouRA**: Designed for text-to-image diffusion model diversity. The problem it solves (data copying in generative models) does not exist in your discriminative classifier. [proceedings.neurips](https://proceedings.neurips.cc/paper_files/paper/2024/hash/83960718b4d12f799985206f1b1cf00f-Abstract-Conference.html)
 - **Bayesian-LoRA**: 1.2× cost for probabilistic outputs. CalAttn gives you better-calibrated outputs at 0.001× cost. Use CalAttn. [arxiv](https://arxiv.org/abs/2601.21003)
 - **DINOv3-H in parallel**: Your compute budget running a second backbone is wasted at 4,500 samples. C-RADIOv4 already distilled DINOv3-7B (10× bigger than DINOv3-H) into its spatial features. You cannot beat the teacher with the student's smaller sibling.
+
+
+• Yes. This is aligned with the logingpu.md lessons and with the current official PEFT/Transformers behavior.
+
+  What is now aligned with current docs:
+
+  - PEFT checkpoints are treated as adapter_model.safetensors or adapter_model.bin plus adapter_config.json, not old full-model assumptions. Sour
+    ce: PEFT checkpoint docs (https://huggingface.co/docs/peft/developer_guides/checkpoint)
+  - stage isolation is now the right pattern because Trainer writes and resumes from output_dir/checkpoint-*, so LP and Stage 1 must not share th
+    at namespace. Source: Transformers Trainer docs (https://huggingface.co/docs/transformers/main_classes/trainer)
+  - Stage 1 PEFT resume is now validated as PEFT-style, which matches current Trainer/PEFT checkpoint behavior. Source: Transformers PEFT docs
+    (https://huggingface.co/docs/transformers/en/peft)
+
+  Where the repo stands now
+
+  The important C-RADIO stack is in the right shape:
+
+  - vision-only LoRA targeting
+  - text exclusion
+  - correct C-RADIO hook target
+  - LoRA gradients alive
+  - LP stage exists
+  - WSD exists
+  - LP/Stage1/Stage2 save-resume logic is much safer
+  - evaluation no longer silently degrades if Stage 2 artifacts are missing
+  - telemetry is better
+  - greedy soup now optimizes deployment reward instead of MCC
+
+  So the repo is no longer mainly blocked by model-logic bugs. It is ready for real experiment work on a stronger GPU.
+
+  What is still true
+  This is the best practical 2026 path for your repo, not a claim that some other architecture trick is guaranteed better. The remaining
+  uncertainty is experimental:
+
+  - best C-RADIO recipe
+  - best LR
+  - whether LP+WSD beats the baseline on your data
+  - final ensemble gains with DINOv3
+
+  Exact C-RADIO run order from this repo state
+
+  If you want the strongest and most defensible path, do this:
+
+  1. cradiov4h_proof
+     Why: final sanity check on the stronger machine. It should show the correct hook, nonzero LoRA params, and healthy gradients.
+  2. cradiov4h_qkvproj_proof
+     Why: tests whether the smaller target set is nearly as good as the broader one.
+  3. cradiov4h_lora_qkvproj_r32_proof
+     Why: tests whether plain LoRA at r=32 is a better capacity point.
+  4. cradiov4h_dora_qkvproj_r32_proof
+     Why: tests whether DoRA actually beats plain LoRA here.
+
+  After those 4, pick one recipe using:
+
+  - eval_mcc
+  - eval_natix_reward_opt
+  - eval_balanced_accuracy
+  - runtime stability
+
+  Then run the LR grid for the winning recipe:
+  5. cradiov4h_apex_lr_5e5
+  6. cradiov4h_apex_lr_2e5
+  7. cradiov4h_apex_lr_1e4
+  8. cradiov4h_apex_lr_2e4
+
+  Then run the full long run:
+  9. cradiov4h_apex
+
+  And also run the upgraded full-policy comparison:
+  10. cradiov4h_apex_lpft_wsd
+
+  How to use those two full runs
+
+  - cradiov4h_apex = strong baseline full run
+  - cradiov4h_apex_lpft_wsd = upgraded LP + WSD full run
+
+  If lpft_wsd clearly wins on MCC / Natix reward, keep it as the main C-RADIO full recipe.
+  If they are close, prefer the simpler, more stable one.
+
+  What I would do first if budget matters
+  If you want the fastest serious path:
+
+  1. cradiov4h_proof
+  2. cradiov4h_apex
+  3. cradiov4h_apex_lpft_wsd
+
+  If that already gives a clear winner, you can postpone parts of the 8-run search.
+  If it does not, do the full recipe+LR selection.
+
+  What not to change now
+  Do not reopen these:
+
+  - C-RADIO TorchHub path
+  - vision-only target resolution
+  - text exclusion
+  - hook placement
+  - current LP/WSD implementation
+  - current short-grid adam_beta2=0.95
+  - current full-run adam_beta2=0.999
+
+  Those are in the right place now.
+
+  Best 2026 summary for you
+  The repo is now at the point where the right next move is:
+
+  - stop redesigning the base stack
+  - run the C-RADIO experiment ladder on a stable GPU
+  - pick by MCC + Natix reward
+  - then compare the full baseline versus LP+WSD
+  - then move to final calibration / soup / ensemble
+
+  If you want, I can give you the exact command sheet next:
+
+  - one block for the rigorous path
+  - one block for the faster budget path
