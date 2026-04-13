@@ -39,7 +39,7 @@ MIXING_MODES = {"none", "mixup", "cutmix", "both"}
 SOUP_STRATEGIES = {"none", "uniform", "greedy"}
 TTA_MODES = ["off", "light", "full", "auto"]
 CALIBRATION_METHODS = ["domain_aware", "enhanced", "temperature", "none"]
-LR_SCHEDULERS = ["cosine", "linear", "constant", "polynomial"]
+LR_SCHEDULERS = ["cosine", "linear", "constant", "polynomial", "wsd"]
 CRADIO_FEATURE_MODES = {"blended", "siglip2", "dual"}
 CRADIO_LOAD_BACKENDS = {"auto", "hf", "torchhub"}
 
@@ -331,6 +331,14 @@ class TrainConfig:
         },
     )
 
+    epochs_lp: int = field(
+        default=0,
+        metadata={
+            "doc": "Stage LP: head-only linear-probe warmup before PEFT. 0 disables the LP stage.",
+            "valid_range": (0, 20),
+        },
+    )
+
     epochs_peft: int = field(
         default=30,
         metadata={
@@ -370,6 +378,22 @@ class TrainConfig:
         },
     )
 
+    lr_lp: float = field(
+        default=1e-3,
+        metadata={
+            "doc": "Learning rate for LP stage. Usually higher than lr_peft because only the head trains.",
+            "valid_range": (1e-8, 1.0),
+        },
+    )
+
+    lp_weight_decay: float = field(
+        default=0.0,
+        metadata={
+            "doc": "Weight decay for the LP stage. Head-only warmup generally uses 0 or very small decay.",
+            "valid_range": (0.0, 1.0),
+        },
+    )
+
     lr_head_multiplier: float = field(
         default=1.0,
         metadata={
@@ -404,8 +428,32 @@ class TrainConfig:
         default=0.05, metadata={"doc": "Fraction of training for linear warmup.", "valid_range": (0.0, 1.0)}
     )
 
-    lr_scheduler: Literal["cosine", "linear", "constant", "polynomial"] = field(
+    lr_scheduler: Literal["cosine", "linear", "constant", "polynomial", "wsd"] = field(
         default="cosine", metadata={"doc": "Learning rate schedule type.", "choices": list(LR_SCHEDULERS)}
+    )
+
+    wsd_warmup_ratio: float = field(
+        default=0.05,
+        metadata={
+            "doc": "Warmup fraction for WSD scheduler. Ignored unless lr_scheduler='wsd'.",
+            "valid_range": (0.0, 1.0),
+        },
+    )
+
+    wsd_stable_ratio: float = field(
+        default=0.80,
+        metadata={
+            "doc": "Stable plateau fraction for WSD scheduler. Ignored unless lr_scheduler='wsd'.",
+            "valid_range": (0.0, 1.0),
+        },
+    )
+
+    wsd_decay_ratio: float = field(
+        default=0.15,
+        metadata={
+            "doc": "Decay fraction for WSD scheduler. Ignored unless lr_scheduler='wsd'.",
+            "valid_range": (0.0, 1.0),
+        },
     )
 
     grad_clip: float = field(
@@ -679,6 +727,8 @@ class TrainConfig:
         # Validate learning rate hierarchy
         if self.epochs_partial > 0 and self.lr_partial >= self.lr_peft:
             warnings_list.append(f"Stage 2 LR ({self.lr_partial}) should be < Stage 1 LR ({self.lr_peft})")
+        if self.epochs_lp > 0 and self.lr_lp <= self.lr_peft:
+            warnings_list.append(f"LP LR ({self.lr_lp}) is not above PEFT LR ({self.lr_peft})")
 
         # Validate LoRA configuration
         if self.adapter_method in ("lora", "dora") and not self.use_rslora:
@@ -717,6 +767,15 @@ class TrainConfig:
             warnings_list.append("aspect_preserve is intended for C-RADIOv4/SigLIP2; DINOv3 will ignore it")
         if self.lr_head_multiplier <= 0:
             errors.append("lr_head_multiplier must be > 0")
+        if self.lr_scheduler == "wsd":
+            ratio_sum = self.wsd_warmup_ratio + self.wsd_stable_ratio + self.wsd_decay_ratio
+            if ratio_sum <= 0:
+                errors.append("WSD ratios must sum to > 0")
+            if ratio_sum > 1.0 + 1e-6:
+                errors.append(
+                    f"WSD ratios sum to {ratio_sum:.3f}; expected <= 1.0 "
+                    "(the remaining fraction stays in the stable phase)."
+                )
 
         # Validate required fields
         if not self.run_name or not self.run_name.strip():
@@ -779,7 +838,7 @@ class TrainConfig:
         Returns:
             Sum of smoke + peft + partial epochs
         """
-        return self.epochs_smoke + self.epochs_peft + self.epochs_partial
+        return self.epochs_smoke + self.epochs_lp + self.epochs_peft + self.epochs_partial
 
     def get_output_dir(self) -> Path:
         """Get the output directory path for this run.

@@ -20,6 +20,8 @@ import json
 import sys
 import dataclasses
 import gc
+import os
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -101,6 +103,69 @@ def _save_versions(run_dir: Path):
 
     with open(run_dir / "versions.json", "w") as f:
         json.dump(versions, f, indent=2)
+
+
+def _capture_head_state(model) -> dict:
+    """Capture head-only state so LP warmup can seed a fresh Stage 1 model."""
+    state = {"classifier": model.classifier.state_dict()}
+    if hasattr(model, "siglip_proj") and model.siglip_proj is not None:
+        state["siglip_proj"] = model.siglip_proj.state_dict()
+    if hasattr(model, "dinov3_proj") and model.dinov3_proj is not None:
+        state["dinov3_proj"] = model.dinov3_proj.state_dict()
+    if hasattr(model, "branch_gate") and model.branch_gate is not None:
+        state["branch_gate"] = model.branch_gate.detach().cpu().clone()
+    return state
+
+
+def _load_head_state(model, state: dict) -> None:
+    """Load head-only warmup state into a fresh model."""
+    if "classifier" in state:
+        model.classifier.load_state_dict(state["classifier"], strict=True)
+    if "siglip_proj" in state and hasattr(model, "siglip_proj") and model.siglip_proj is not None:
+        model.siglip_proj.load_state_dict(state["siglip_proj"], strict=True)
+    if "dinov3_proj" in state and hasattr(model, "dinov3_proj") and model.dinov3_proj is not None:
+        model.dinov3_proj.load_state_dict(state["dinov3_proj"], strict=True)
+    if "branch_gate" in state and hasattr(model, "branch_gate") and model.branch_gate is not None:
+        model.branch_gate.data.copy_(state["branch_gate"].to(model.branch_gate.device, dtype=model.branch_gate.dtype))
+
+
+def _process_rss_mb() -> float | None:
+    """Read process RSS in MB from /proc for lightweight telemetry."""
+    try:
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) / 1024.0
+    except OSError:
+        return None
+    return None
+
+
+def _log_memory_snapshot(run_dir: Path, stage: str, label: str) -> None:
+    """Append CPU/GPU memory telemetry to the run directory."""
+    payload = {
+        "time_unix": time.time(),
+        "pid": os.getpid(),
+        "stage": stage,
+        "label": label,
+        "rss_mb": _process_rss_mb(),
+        "cuda_allocated_mb": None,
+        "cuda_reserved_mb": None,
+        "cuda_max_allocated_mb": None,
+    }
+    if torch.cuda.is_available():
+        payload["cuda_allocated_mb"] = round(torch.cuda.memory_allocated() / (1024**2), 2)
+        payload["cuda_reserved_mb"] = round(torch.cuda.memory_reserved() / (1024**2), 2)
+        payload["cuda_max_allocated_mb"] = round(torch.cuda.max_memory_allocated() / (1024**2), 2)
+
+    with open(run_dir / "memory_telemetry.jsonl", "a") as f:
+        f.write(json.dumps(payload) + "\n")
+
+    print(
+        f"[Memory][{stage}:{label}] rss={payload['rss_mb']}MB "
+        f"cuda_alloc={payload['cuda_allocated_mb']}MB "
+        f"cuda_reserved={payload['cuda_reserved_mb']}MB"
+    )
 
 
 def _check_smoke_passed(metrics: dict, config: TrainConfig, model) -> bool:
@@ -198,6 +263,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
 
     print(f"=== Run: {config.run_name} ===")
     print(f"Output directory: {run_dir}")
+    _log_memory_snapshot(run_dir, "run", "start")
 
     # === Load data ===
     print("Loading dataset...")
@@ -279,6 +345,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
             json.dump({"passed": True, "metrics": smoke_metrics}, f, indent=2)
 
         print("Smoke test passed!")
+        _log_memory_snapshot(run_dir, "smoke", "post_eval")
         # Release smoke-stage allocations before building a fresh Stage 1 model.
         del smoke_metrics
         del trainer
@@ -305,13 +372,57 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         if smoke_test_only:
             return
 
+    # === Stage LP: Head-only linear probe warmup (optional) ===
+    lp_sentinel = run_dir / "lp_complete.json"
+    lp_head_path = run_dir / "lp_head_state.pt"
+
+    if config.epochs_lp > 0 and not lp_sentinel.exists():
+        print("\n=== Stage LP: Head-Only Warmup ===")
+        _log_memory_snapshot(run_dir, "lp", "pre_build")
+
+        processor, lp_model = build_model(config)
+        freeze_backbone(lp_model)
+
+        lp_trainer = build_trainer(lp_model, config, ds["train"], ds["val_model"], compute_metrics, stage="lp")
+        _log_memory_snapshot(run_dir, "lp", "pre_train")
+        lp_trainer.train()
+        lp_metrics = lp_trainer.evaluate(eval_dataset=ds["val_model"])
+        _log_memory_snapshot(run_dir, "lp", "post_eval")
+
+        torch.save(_capture_head_state(lp_model), lp_head_path)
+        with open(run_dir / "val_metrics_lp.json", "w") as f:
+            json.dump(lp_metrics, f, indent=2)
+        with open(lp_sentinel, "w") as f:
+            json.dump({"complete": True, "metrics": lp_metrics}, f, indent=2)
+
+        print(
+            f"LP stage complete: "
+            f"val_bal_acc={lp_metrics.get('eval_balanced_accuracy', 'N/A'):.4f}, "
+            f"val_mcc={lp_metrics.get('eval_mcc', 'N/A'):.4f}"
+        )
+
+        del lp_metrics
+        del lp_trainer
+        del lp_model
+        del processor
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        _log_memory_snapshot(run_dir, "lp", "post_cleanup")
+    elif config.epochs_lp > 0 and lp_sentinel.exists():
+        print("LP stage already complete — skipping.")
+
     # === Stage 1: PEFT Training (with auto-resume) ===
     stage1_sentinel = run_dir / "stage1_complete.json"
 
     if not stage1_sentinel.exists():
         print("\n=== Stage 1: PEFT Training ===")
+        _log_memory_snapshot(run_dir, "stage1", "pre_build")
 
         processor, model = build_model(config)  # Fresh model
+        if lp_head_path.exists():
+            _load_head_state(model, torch.load(lp_head_path, weights_only=True))
+            print(f"Loaded LP head warmup from {lp_head_path}")
         if config.adapter_method != "none":
             model = apply_adapter(model, config)
             _assert_peft_trainability(model, run_dir, "stage1")
@@ -348,6 +459,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
                 print(f"EVA initialization failed (continuing with default): {e}")
 
         trainer = build_trainer(model, config, ds["train"], ds["val_model"], compute_metrics, stage="peft")
+        _log_memory_snapshot(run_dir, "stage1", "pre_train")
 
         resume_ckpt = _find_latest_checkpoint(run_dir)
         if resume_ckpt:
@@ -357,13 +469,17 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         trainer.train(resume_from_checkpoint=resume_ckpt)
 
         if config.adapter_method != "none":
+            _log_memory_snapshot(run_dir, "stage1", "pre_save")
             save_peft_model(model, str(run_dir / "stage1_best"))
             print(f"PEFT model saved to {run_dir / 'stage1_best'}")
         else:
+            _log_memory_snapshot(run_dir, "stage1", "pre_save")
             _save_full_model(model, run_dir / "stage1_best")
             print(f"Full FT model saved to {run_dir / 'stage1_best'}")
+        _log_memory_snapshot(run_dir, "stage1", "post_save")
 
         val_metrics = trainer.evaluate(eval_dataset=ds["val_model"])
+        _log_memory_snapshot(run_dir, "stage1", "post_eval")
         with open(run_dir / "val_metrics_stage1.json", "w") as f:
             json.dump(val_metrics, f, indent=2)
 
@@ -378,6 +494,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
     else:
         # Stage 1 done — load fresh model (no apply_adapter to avoid double wrap)
         print("Stage 1 already complete — loading saved model.")
+        _log_memory_snapshot(run_dir, "stage1", "reload")
         processor, model = build_model(config)
         need_stage2 = config.epochs_partial > 0 and config.unfreeze_last_n != 0
         if config.adapter_method != "none":
@@ -393,6 +510,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
     if config.epochs_partial > 0 and config.unfreeze_last_n != 0 and not stage2_sentinel.exists():
         n_desc = "ALL" if config.unfreeze_last_n < 0 else f"last {config.unfreeze_last_n}"
         print(f"\n=== Stage 2: Unfreeze {n_desc} blocks ===")
+        _log_memory_snapshot(run_dir, "stage2", "pre_unfreeze")
 
         unfreeze_last_n_blocks(model, config.unfreeze_last_n)
 
@@ -411,6 +529,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         partial_dir.mkdir(parents=True, exist_ok=True)
 
         trainer = build_trainer(model, partial_config, ds["train"], ds["val_model"], compute_metrics, stage="partial")
+        _log_memory_snapshot(run_dir, "stage2", "pre_train")
 
         # Stage 2 soup: save full_model.pt at each eval, keep top-K by MCC
         if config.soup_strategy != "none":
@@ -468,6 +587,7 @@ def train(config: TrainConfig, smoke_test_only: bool = False):
         _save_full_model(model, run_dir / "stage2_partial")
 
         val_metrics = trainer.evaluate(eval_dataset=ds["val_model"])
+        _log_memory_snapshot(run_dir, "stage2", "post_eval")
         with open(run_dir / "val_metrics_stage2.json", "w") as f:
             json.dump(val_metrics, f, indent=2)
 

@@ -459,6 +459,18 @@ EXPERIMENTS["cradiov4h_lora_qkvproj_r32_proof"] = replace(
     target_modules=["attn.qkv", "attn.proj"],
 )
 
+EXPERIMENTS["cradiov4h_apex_lpft_wsd"] = replace(
+    EXPERIMENTS["cradiov4h_apex"],
+    run_name="cradiov4h_apex_lpft_wsd",
+    epochs_lp=5,
+    lr_lp=1e-3,
+    lp_weight_decay=0.0,
+    lr_scheduler="wsd",
+    wsd_warmup_ratio=0.05,
+    wsd_stable_ratio=0.80,
+    wsd_decay_ratio=0.15,
+)
+
 EXPERIMENTS["cradiov4h_apex_poly_lr_1e4"] = replace(
     EXPERIMENTS["cradiov4h_apex_lr_1e4"],
     run_name="cradiov4h_apex_poly_lr_1e4",

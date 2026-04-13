@@ -8,10 +8,12 @@ HF Trainer factory — loss inside model.forward(), Transformers 5.x native.
 - BF16 mixed precision
 """
 
+import math
 import multiprocessing
 from typing import Optional, Callable
 
 import torch
+from torch.optim.lr_scheduler import LambdaLR
 from transformers import Trainer, TrainingArguments, EarlyStoppingCallback, TrainerCallback
 
 from ..model.losses import build_loss
@@ -96,6 +98,55 @@ class _LoRAGradAuditCallback(TrainerCallback):
         self._done = True
 
 
+def _build_standard_adamw_param_groups(model, weight_decay: float) -> list[dict]:
+    """Standard AdamW groups that avoid decay on bias and normalization terms."""
+    decay_params = []
+    no_decay_params = []
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        if (
+            name.endswith(".bias")
+            or ".norm" in name.lower()
+            or "layernorm" in name.lower()
+            or "branch_gate" in name
+        ):
+            no_decay_params.append(param)
+        else:
+            decay_params.append(param)
+
+    groups = []
+    if decay_params:
+        groups.append({"params": decay_params, "weight_decay": weight_decay})
+    if no_decay_params:
+        groups.append({"params": no_decay_params, "weight_decay": 0.0})
+    return groups
+
+
+def _build_wsd_scheduler(
+    optimizer,
+    total_steps: int,
+    warmup_ratio: float,
+    stable_ratio: float,
+    decay_ratio: float,
+):
+    """Warmup-Stable-Decay scheduler implemented with LambdaLR."""
+    total_steps = max(1, total_steps)
+    warmup_steps = min(total_steps, int(total_steps * warmup_ratio))
+    stable_steps = min(total_steps - warmup_steps, int(total_steps * stable_ratio))
+    decay_steps = max(1, total_steps - warmup_steps - stable_steps)
+
+    def lr_lambda(step: int) -> float:
+        if warmup_steps > 0 and step < warmup_steps:
+            return float(step + 1) / float(warmup_steps)
+        if step < warmup_steps + stable_steps:
+            return 1.0
+        progress = min(1.0, (step - warmup_steps - stable_steps) / float(decay_steps))
+        return 0.5 * (1.0 + math.cos(math.pi * progress))
+
+    return LambdaLR(optimizer, lr_lambda)
+
+
 def _build_llrd_param_groups(model, base_lr: float, decay: float, weight_decay: float) -> list[dict]:
     """Layer-wise LR decay: lower layers get geometrically smaller LRs.
 
@@ -175,7 +226,7 @@ def build_trainer(
         train_dataset: Training dataset
         val_dataset: Validation dataset
         compute_metrics_fn: Metrics function for evaluation
-        stage: Training stage ('smoke', 'peft', 'partial')
+        stage: Training stage ('smoke', 'lp', 'peft', 'partial')
 
     Returns:
         Configured HF Trainer
@@ -190,14 +241,30 @@ def build_trainer(
         num_epochs = config.epochs_smoke
         learning_rate = config.lr_peft
         torch_compile = False  # Disable compile for smoke test
+        gradient_checkpointing = False
+        stage_weight_decay = config.weight_decay
+    elif stage == "lp":
+        num_epochs = config.epochs_lp
+        learning_rate = config.lr_lp
+        torch_compile = False
+        gradient_checkpointing = False
+        stage_weight_decay = config.lp_weight_decay
     elif stage == "partial":
         num_epochs = config.epochs_partial
         learning_rate = config.lr_partial
         torch_compile = config.torch_compile
+        gradient_checkpointing = config.gradient_checkpointing
+        stage_weight_decay = config.weight_decay
     else:  # peft
         num_epochs = config.epochs_peft
         learning_rate = config.lr_peft
         torch_compile = config.torch_compile
+        gradient_checkpointing = config.gradient_checkpointing
+        stage_weight_decay = config.weight_decay
+
+    steps_per_epoch = max(1, math.ceil(len(train_dataset) / (config.batch_size * config.grad_accum)))
+    total_steps = max(1, int(num_epochs * steps_per_epoch))
+    warmup_steps = max(1, int(config.warmup_ratio * total_steps))
 
     # Training arguments
     args = TrainingArguments(
@@ -206,8 +273,8 @@ def build_trainer(
         per_device_train_batch_size=config.batch_size,
         per_device_eval_batch_size=config.batch_size * 2,
         gradient_accumulation_steps=config.grad_accum,
-        gradient_checkpointing=config.gradient_checkpointing,
-        gradient_checkpointing_kwargs={"use_reentrant": False} if config.gradient_checkpointing else None,
+        gradient_checkpointing=gradient_checkpointing,
+        gradient_checkpointing_kwargs={"use_reentrant": False} if gradient_checkpointing else None,
         learning_rate=learning_rate,
         # SigLIP2 paper + LLRD: WD is already set per-group in param_groups.
         # Setting it here too would double-apply WD on backbone params.
@@ -215,18 +282,18 @@ def build_trainer(
             0.0
             if getattr(config, "use_llrd", False)
             and (config.adapter_method == "none" or stage == "partial")
-            else config.weight_decay
+            else stage_weight_decay
         ),
         adam_beta1=0.9,
         adam_beta2=0.999,
         adam_epsilon=config.adam_epsilon,
         max_grad_norm=config.grad_clip,
-        warmup_steps=max(
-            1, int(config.warmup_ratio * num_epochs * len(train_dataset) / (config.batch_size * config.grad_accum))
-        ),
+        warmup_steps=warmup_steps,
         lr_scheduler_type=(
             "constant_with_warmup"
             if config.lr_scheduler == "constant" and config.warmup_ratio > 0
+            else "linear"
+            if config.lr_scheduler == "wsd"
             else config.lr_scheduler
         ),
         # Mixed precision — bf16 preferred on A100/H100; fp16 off by default
@@ -314,7 +381,86 @@ def build_trainer(
         backbone_wd = 0.0 if config.backbone_type == "siglip2" else config.weight_decay
         param_groups = _build_llrd_param_groups(model, learning_rate, config.llrd_decay, backbone_wd)
         optimizer = torch.optim.AdamW(param_groups, lr=learning_rate, eps=config.adam_epsilon)
-        optimizers = (optimizer, None)  # scheduler still built by Trainer
+        scheduler = (
+            _build_wsd_scheduler(
+                optimizer,
+                total_steps,
+                config.wsd_warmup_ratio,
+                config.wsd_stable_ratio,
+                config.wsd_decay_ratio,
+            )
+            if config.lr_scheduler == "wsd"
+            else None
+        )
+        optimizers = (optimizer, scheduler)
+    elif config.lr_scheduler == "wsd":
+        if stage == "peft" and getattr(config, "lr_head_multiplier", 1.0) != 1.0:
+            lora_params = []
+            head_params = []
+            other_params = []
+            for name, param in model.named_parameters():
+                if not param.requires_grad:
+                    continue
+                if "lora_" in name or "lora_magnitude_vector" in name:
+                    lora_params.append(param)
+                elif (
+                    "classifier" in name
+                    or "head" in name
+                    or "pooler" in name
+                    or "siglip_proj" in name
+                    or "dinov3_proj" in name
+                    or "branch_gate" in name
+                ):
+                    head_params.append(param)
+                else:
+                    other_params.append(param)
+
+            param_groups = []
+            if lora_params:
+                param_groups.append({"params": lora_params, "lr": learning_rate, "weight_decay": stage_weight_decay})
+            if head_params:
+                param_groups.append(
+                    {
+                        "params": head_params,
+                        "lr": learning_rate * config.lr_head_multiplier,
+                        "weight_decay": 0.0,
+                    }
+                )
+            if other_params:
+                param_groups.append({"params": other_params, "lr": learning_rate, "weight_decay": stage_weight_decay})
+
+            if not param_groups:
+                raise RuntimeError("WSD Stage 1 could not build any optimizer parameter groups.")
+            if config.adapter_method != "none" and not lora_params:
+                raise RuntimeError(
+                    "Stage 1 PEFT optimizer construction failed: zero LoRA params in optimizer groups. "
+                    "Aborting instead of running an invalid PEFT job."
+                )
+
+            optimizer = torch.optim.AdamW(param_groups, lr=learning_rate, eps=config.adam_epsilon)
+            scheduler = _build_wsd_scheduler(
+                optimizer,
+                total_steps,
+                config.wsd_warmup_ratio,
+                config.wsd_stable_ratio,
+                config.wsd_decay_ratio,
+            )
+            optimizers = (optimizer, scheduler)
+            print(
+                f"Stage 1 param groups: lora={len(lora_params)}, head={len(head_params)}, "
+                f"other={len(other_params)}, head_lr={learning_rate * config.lr_head_multiplier:.2e}"
+            )
+        else:
+            param_groups = _build_standard_adamw_param_groups(model, stage_weight_decay)
+            optimizer = torch.optim.AdamW(param_groups, lr=learning_rate, eps=config.adam_epsilon)
+            scheduler = _build_wsd_scheduler(
+                optimizer,
+                total_steps,
+                config.wsd_warmup_ratio,
+                config.wsd_stable_ratio,
+                config.wsd_decay_ratio,
+            )
+            optimizers = (optimizer, scheduler)
     elif stage == "peft" and getattr(config, "lr_head_multiplier", 1.0) != 1.0:
         lora_params = []
         head_params = []
@@ -338,7 +484,7 @@ def build_trainer(
 
         param_groups = []
         if lora_params:
-            param_groups.append({"params": lora_params, "lr": learning_rate, "weight_decay": config.weight_decay})
+            param_groups.append({"params": lora_params, "lr": learning_rate, "weight_decay": stage_weight_decay})
         if head_params:
             param_groups.append(
                 {
@@ -348,7 +494,7 @@ def build_trainer(
                 }
             )
         if other_params:
-            param_groups.append({"params": other_params, "lr": learning_rate, "weight_decay": config.weight_decay})
+            param_groups.append({"params": other_params, "lr": learning_rate, "weight_decay": stage_weight_decay})
 
         if param_groups:
             if config.adapter_method != "none" and not lora_params:
