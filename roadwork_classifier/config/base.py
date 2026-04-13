@@ -768,6 +768,8 @@ class TrainConfig:
         if self.lr_head_multiplier <= 0:
             errors.append("lr_head_multiplier must be > 0")
         if self.lr_scheduler == "wsd":
+            if any(r < 0 for r in (self.wsd_warmup_ratio, self.wsd_stable_ratio, self.wsd_decay_ratio)):
+                errors.append("All WSD ratios must be >= 0")
             ratio_sum = self.wsd_warmup_ratio + self.wsd_stable_ratio + self.wsd_decay_ratio
             if ratio_sum <= 0:
                 errors.append("WSD ratios must sum to > 0")

@@ -147,6 +147,13 @@ def _build_wsd_scheduler(
     return LambdaLR(optimizer, lr_lambda)
 
 
+def _optimizer_extra_kwargs(config) -> dict:
+    """Prefer fused AdamW on modern CUDA GPUs when BF16 training is enabled."""
+    if torch.cuda.is_available() and getattr(config, "bf16", False):
+        return {"fused": True}
+    return {}
+
+
 def _build_llrd_param_groups(model, base_lr: float, decay: float, weight_decay: float) -> list[dict]:
     """Layer-wise LR decay: lower layers get geometrically smaller LRs.
 
@@ -264,7 +271,8 @@ def build_trainer(
 
     steps_per_epoch = max(1, math.ceil(len(train_dataset) / (config.batch_size * config.grad_accum)))
     total_steps = max(1, int(num_epochs * steps_per_epoch))
-    warmup_steps = max(1, int(config.warmup_ratio * total_steps))
+    warmup_steps = 0 if config.lr_scheduler == "wsd" else max(1, int(config.warmup_ratio * total_steps))
+    _nw = max(0, min(8, multiprocessing.cpu_count()))
 
     # Training arguments
     args = TrainingArguments(
@@ -292,7 +300,7 @@ def build_trainer(
         lr_scheduler_type=(
             "constant_with_warmup"
             if config.lr_scheduler == "constant" and config.warmup_ratio > 0
-            else "linear"
+            else "constant"
             if config.lr_scheduler == "wsd"
             else config.lr_scheduler
         ),
@@ -303,9 +311,9 @@ def build_trainer(
         torch_compile=torch_compile,
         torch_compile_mode=config.compile_mode if torch_compile else "default",
         # Data loading
-        dataloader_num_workers=min(8, multiprocessing.cpu_count()),
+        dataloader_num_workers=_nw,
         dataloader_pin_memory=True,
-        dataloader_persistent_workers=True,
+        dataloader_persistent_workers=(_nw > 0),
         # Evaluation and checkpointing
         eval_strategy="epoch",
         save_strategy="epoch",
@@ -380,7 +388,9 @@ def build_trainer(
         # SigLIP2 paper: weight decay hurts finetuning of pretrained weights
         backbone_wd = 0.0 if config.backbone_type == "siglip2" else config.weight_decay
         param_groups = _build_llrd_param_groups(model, learning_rate, config.llrd_decay, backbone_wd)
-        optimizer = torch.optim.AdamW(param_groups, lr=learning_rate, eps=config.adam_epsilon)
+        optimizer = torch.optim.AdamW(
+            param_groups, lr=learning_rate, eps=config.adam_epsilon, **_optimizer_extra_kwargs(config)
+        )
         scheduler = (
             _build_wsd_scheduler(
                 optimizer,
@@ -393,7 +403,7 @@ def build_trainer(
             else None
         )
         optimizers = (optimizer, scheduler)
-    elif config.lr_scheduler == "wsd":
+    elif config.lr_scheduler == "wsd" and stage not in ("lp", "smoke"):
         if stage == "peft" and getattr(config, "lr_head_multiplier", 1.0) != 1.0:
             lora_params = []
             head_params = []
@@ -437,7 +447,9 @@ def build_trainer(
                     "Aborting instead of running an invalid PEFT job."
                 )
 
-            optimizer = torch.optim.AdamW(param_groups, lr=learning_rate, eps=config.adam_epsilon)
+            optimizer = torch.optim.AdamW(
+                param_groups, lr=learning_rate, eps=config.adam_epsilon, **_optimizer_extra_kwargs(config)
+            )
             scheduler = _build_wsd_scheduler(
                 optimizer,
                 total_steps,
@@ -452,7 +464,9 @@ def build_trainer(
             )
         else:
             param_groups = _build_standard_adamw_param_groups(model, stage_weight_decay)
-            optimizer = torch.optim.AdamW(param_groups, lr=learning_rate, eps=config.adam_epsilon)
+            optimizer = torch.optim.AdamW(
+                param_groups, lr=learning_rate, eps=config.adam_epsilon, **_optimizer_extra_kwargs(config)
+            )
             scheduler = _build_wsd_scheduler(
                 optimizer,
                 total_steps,
@@ -502,7 +516,9 @@ def build_trainer(
                     "Stage 1 PEFT optimizer construction failed: zero LoRA params in optimizer groups. "
                     "Aborting instead of running an invalid PEFT job."
                 )
-            optimizer = torch.optim.AdamW(param_groups, lr=learning_rate, eps=config.adam_epsilon)
+            optimizer = torch.optim.AdamW(
+                param_groups, lr=learning_rate, eps=config.adam_epsilon, **_optimizer_extra_kwargs(config)
+            )
             optimizers = (optimizer, None)
             print(
                 f"Stage 1 param groups: lora={len(lora_params)}, head={len(head_params)}, "

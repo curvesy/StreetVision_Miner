@@ -469,6 +469,7 @@ EXPERIMENTS["cradiov4h_apex_lpft_wsd"] = replace(
     wsd_warmup_ratio=0.05,
     wsd_stable_ratio=0.80,
     wsd_decay_ratio=0.15,
+    early_stopping=25,
 )
 
 EXPERIMENTS["cradiov4h_apex_poly_lr_1e4"] = replace(
