@@ -129,6 +129,7 @@ def _build_wsd_scheduler(
     warmup_ratio: float,
     stable_ratio: float,
     decay_ratio: float,
+    lr_min_scale: float,
 ):
     """Warmup-Stable-Decay scheduler implemented with LambdaLR."""
     total_steps = max(1, total_steps)
@@ -142,7 +143,8 @@ def _build_wsd_scheduler(
         if step < warmup_steps + stable_steps:
             return 1.0
         progress = min(1.0, (step - warmup_steps - stable_steps) / float(decay_steps))
-        return 0.5 * (1.0 + math.cos(math.pi * progress))
+        cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+        return max(lr_min_scale, cosine)
 
     return LambdaLR(optimizer, lr_lambda)
 
@@ -152,6 +154,45 @@ def _optimizer_extra_kwargs(config) -> dict:
     if torch.cuda.is_available() and getattr(config, "bf16", False):
         return {"fused": True}
     return {}
+
+
+def _split_peft_stage1_param_groups(model, learning_rate: float, head_multiplier: float, weight_decay: float):
+    """Build LoRA/head/other param groups for Stage 1 PEFT training."""
+    lora_params = []
+    head_params = []
+    other_params = []
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        if "lora_" in name or "lora_magnitude_vector" in name:
+            lora_params.append(param)
+        elif (
+            "classifier" in name
+            or "head" in name
+            or "pooler" in name
+            or "siglip_proj" in name
+            or "dinov3_proj" in name
+            or "branch_gate" in name
+        ):
+            head_params.append(param)
+        else:
+            other_params.append(param)
+
+    param_groups = []
+    if lora_params:
+        param_groups.append({"params": lora_params, "lr": learning_rate, "weight_decay": weight_decay})
+    if head_params:
+        param_groups.append(
+            {
+                "params": head_params,
+                "lr": learning_rate * head_multiplier,
+                "weight_decay": 0.0,
+            }
+        )
+    if other_params:
+        param_groups.append({"params": other_params, "lr": learning_rate, "weight_decay": weight_decay})
+
+    return param_groups, lora_params, head_params, other_params
 
 
 def _build_llrd_param_groups(model, base_lr: float, decay: float, weight_decay: float) -> list[dict]:
@@ -293,7 +334,7 @@ def build_trainer(
             else stage_weight_decay
         ),
         adam_beta1=0.9,
-        adam_beta2=0.999,
+        adam_beta2=config.adam_beta2,
         adam_epsilon=config.adam_epsilon,
         max_grad_norm=config.grad_clip,
         warmup_steps=warmup_steps,
@@ -335,7 +376,7 @@ def build_trainer(
 
     # Callbacks
     callbacks = []
-    if config.early_stopping > 0:
+    if config.early_stopping > 0 and stage != "lp":
         callbacks.append(EarlyStoppingCallback(early_stopping_patience=config.early_stopping))
 
     if config.use_ema:
@@ -398,6 +439,7 @@ def build_trainer(
                 config.wsd_warmup_ratio,
                 config.wsd_stable_ratio,
                 config.wsd_decay_ratio,
+                config.wsd_lr_min / max(learning_rate, 1e-12),
             )
             if config.lr_scheduler == "wsd"
             else None
@@ -405,39 +447,12 @@ def build_trainer(
         optimizers = (optimizer, scheduler)
     elif config.lr_scheduler == "wsd" and stage not in ("lp", "smoke"):
         if stage == "peft" and getattr(config, "lr_head_multiplier", 1.0) != 1.0:
-            lora_params = []
-            head_params = []
-            other_params = []
-            for name, param in model.named_parameters():
-                if not param.requires_grad:
-                    continue
-                if "lora_" in name or "lora_magnitude_vector" in name:
-                    lora_params.append(param)
-                elif (
-                    "classifier" in name
-                    or "head" in name
-                    or "pooler" in name
-                    or "siglip_proj" in name
-                    or "dinov3_proj" in name
-                    or "branch_gate" in name
-                ):
-                    head_params.append(param)
-                else:
-                    other_params.append(param)
-
-            param_groups = []
-            if lora_params:
-                param_groups.append({"params": lora_params, "lr": learning_rate, "weight_decay": stage_weight_decay})
-            if head_params:
-                param_groups.append(
-                    {
-                        "params": head_params,
-                        "lr": learning_rate * config.lr_head_multiplier,
-                        "weight_decay": 0.0,
-                    }
-                )
-            if other_params:
-                param_groups.append({"params": other_params, "lr": learning_rate, "weight_decay": stage_weight_decay})
+            param_groups, lora_params, head_params, other_params = _split_peft_stage1_param_groups(
+                model,
+                learning_rate,
+                config.lr_head_multiplier,
+                stage_weight_decay,
+            )
 
             if not param_groups:
                 raise RuntimeError("WSD Stage 1 could not build any optimizer parameter groups.")
@@ -456,6 +471,7 @@ def build_trainer(
                 config.wsd_warmup_ratio,
                 config.wsd_stable_ratio,
                 config.wsd_decay_ratio,
+                config.wsd_lr_min / max(learning_rate, 1e-12),
             )
             optimizers = (optimizer, scheduler)
             print(
@@ -473,42 +489,16 @@ def build_trainer(
                 config.wsd_warmup_ratio,
                 config.wsd_stable_ratio,
                 config.wsd_decay_ratio,
+                config.wsd_lr_min / max(learning_rate, 1e-12),
             )
             optimizers = (optimizer, scheduler)
     elif stage == "peft" and getattr(config, "lr_head_multiplier", 1.0) != 1.0:
-        lora_params = []
-        head_params = []
-        other_params = []
-        for name, param in model.named_parameters():
-            if not param.requires_grad:
-                continue
-            if "lora_" in name or "lora_magnitude_vector" in name:
-                lora_params.append(param)
-            elif (
-                "classifier" in name
-                or "head" in name
-                or "pooler" in name
-                or "siglip_proj" in name
-                or "dinov3_proj" in name
-                or "branch_gate" in name
-            ):
-                head_params.append(param)
-            else:
-                other_params.append(param)
-
-        param_groups = []
-        if lora_params:
-            param_groups.append({"params": lora_params, "lr": learning_rate, "weight_decay": stage_weight_decay})
-        if head_params:
-            param_groups.append(
-                {
-                    "params": head_params,
-                    "lr": learning_rate * config.lr_head_multiplier,
-                    "weight_decay": 0.0,
-                }
-            )
-        if other_params:
-            param_groups.append({"params": other_params, "lr": learning_rate, "weight_decay": stage_weight_decay})
+        param_groups, lora_params, head_params, other_params = _split_peft_stage1_param_groups(
+            model,
+            learning_rate,
+            config.lr_head_multiplier,
+            stage_weight_decay,
+        )
 
         if param_groups:
             if config.adapter_method != "none" and not lora_params:

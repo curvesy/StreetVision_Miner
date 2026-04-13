@@ -126,7 +126,7 @@ EXPERIMENTS["dinov3h_apex"] = replace(
     # --- Calibration + TTA ---
     use_calibration=True,
     calibration_method="enhanced",  # Venn-ABERS + Beta + Platt + ATS-CP
-    tta_eval="none",  # no TTA during training eval — avoids threshold mismatch with inference
+    tta_eval="off",  # no TTA during training eval — avoids threshold mismatch with inference
     tta_infer="auto",  # Full TTA only on uncertain samples
     # --- Data splits (FIXED: 10% val for reliable MCC on small dataset) ---
     val_model_split=0.10,  # ~500 images → ~85 negatives (was 0.05 → only 42 negatives)
@@ -167,6 +167,7 @@ EXPERIMENTS["dinov3h_apex_lr_5e5"] = replace(
     early_stopping=0,
     soup_strategy="none",
     init_lora_weights="pissa_niter_16",  # 60s init, no data needed (EVA=7.5hrs)
+    adam_beta2=0.95,
     mixing_mode="none",       # No CutMix at 10 epochs — slows convergence
     use_heavy_aug=False,      # No heavy aug at 10 epochs — same reason
     crop_scale_min=0.75,      # Less aggressive crop for short grid runs
@@ -182,6 +183,7 @@ EXPERIMENTS["dinov3h_apex_lr_1e4"] = replace(
     early_stopping=0,
     soup_strategy="none",
     init_lora_weights="pissa_niter_16",
+    adam_beta2=0.95,
     mixing_mode="none",
     use_heavy_aug=False,
     crop_scale_min=0.75,
@@ -197,6 +199,7 @@ EXPERIMENTS["dinov3h_apex_lr_2e4"] = replace(
     early_stopping=0,
     soup_strategy="none",
     init_lora_weights="pissa_niter_16",
+    adam_beta2=0.95,
     mixing_mode="none",
     use_heavy_aug=False,
     crop_scale_min=0.75,
@@ -220,6 +223,7 @@ EXPERIMENTS["dinov3h_apex_r16_lr_5e5"] = replace(
     early_stopping=0,
     soup_strategy="none",
     init_lora_weights="pissa_niter_16",
+    adam_beta2=0.95,
     mixing_mode="none",
     use_heavy_aug=False,
     crop_scale_min=0.75,
@@ -237,6 +241,7 @@ EXPERIMENTS["dinov3h_apex_r16_lr_1e4"] = replace(
     early_stopping=0,
     soup_strategy="none",
     init_lora_weights="pissa_niter_16",
+    adam_beta2=0.95,
     mixing_mode="none",
     use_heavy_aug=False,
     crop_scale_min=0.75,
@@ -254,6 +259,7 @@ EXPERIMENTS["dinov3h_apex_r16_lr_2e4"] = replace(
     early_stopping=0,
     soup_strategy="none",
     init_lora_weights="pissa_niter_16",
+    adam_beta2=0.95,
     mixing_mode="none",
     use_heavy_aug=False,
     crop_scale_min=0.75,
@@ -330,7 +336,7 @@ EXPERIMENTS["cradiov4h_apex"] = replace(
     # --- Calibration + TTA ---
     use_calibration=True,
     calibration_method="enhanced",
-    tta_eval="none",
+    tta_eval="off",
     tta_infer="auto",
     # --- Data splits (FIXED: 10% val for reliable MCC on small dataset) ---
     val_model_split=0.10,  # ~500 images → ~85 negatives (was 0.05 → only 42 negatives)
@@ -356,6 +362,7 @@ EXPERIMENTS["cradiov4h_apex_lr_5e5"] = replace(
     early_stopping=0,
     soup_strategy="none",
     init_lora_weights="pissa_niter_16",
+    adam_beta2=0.95,
     mixing_mode="none",
     use_heavy_aug=False,
     crop_scale_min=0.75,
@@ -372,6 +379,7 @@ EXPERIMENTS["cradiov4h_apex_lr_2e5"] = replace(
     early_stopping=0,
     soup_strategy="none",
     init_lora_weights="pissa_niter_16",
+    adam_beta2=0.95,
     mixing_mode="none",
     use_heavy_aug=False,
     crop_scale_min=0.75,
@@ -388,6 +396,7 @@ EXPERIMENTS["cradiov4h_apex_lr_1e4"] = replace(
     early_stopping=0,
     soup_strategy="none",
     init_lora_weights="pissa_niter_16",
+    adam_beta2=0.95,
     mixing_mode="none",
     use_heavy_aug=False,
     crop_scale_min=0.75,
@@ -404,6 +413,7 @@ EXPERIMENTS["cradiov4h_apex_lr_2e4"] = replace(
     early_stopping=0,
     soup_strategy="none",
     init_lora_weights="pissa_niter_16",
+    adam_beta2=0.95,
     mixing_mode="none",
     use_heavy_aug=False,
     crop_scale_min=0.75,
@@ -430,8 +440,8 @@ EXPERIMENTS["cradiov4h_proof"] = replace(
     soup_strategy="none",
     use_ema=False,
     use_calibration=False,
-    tta_eval="none",
-    tta_infer="none",
+    tta_eval="off",
+    tta_infer="off",
     local_data_dir="clean_dataset",
 )
 
@@ -470,6 +480,7 @@ EXPERIMENTS["cradiov4h_apex_lpft_wsd"] = replace(
     wsd_stable_ratio=0.80,
     wsd_decay_ratio=0.15,
     early_stopping=25,
+    init_lora_weights="pissa_niter_16",
 )
 
 EXPERIMENTS["cradiov4h_apex_poly_lr_1e4"] = replace(
@@ -520,8 +531,8 @@ EXPERIMENTS["siglip2_apex"] = replace(
     run_name="siglip2_apex",
     local_data_dir="clean_dataset",
     adapter_method="dora",
-    lora_r=4,
-    lora_alpha=8,
+    lora_r=8,
+    lora_alpha=16,
     lora_dropout=0.05,
     target_modules="auto",
     use_rslora=False,
@@ -555,7 +566,7 @@ EXPERIMENTS["siglip2_apex"] = replace(
     save_top_k=8,
     use_calibration=True,
     calibration_method="enhanced",
-    tta_eval="none",
+    tta_eval="off",
     tta_infer="auto",
     val_model_split=0.10,
     val_calib_split=0.05,
@@ -567,7 +578,7 @@ EXPERIMENTS["siglip2_apex"] = replace(
 
 for _lr_val, _lr_name in [(3e-5, "3e5"), (5e-5, "5e5"), (1e-4, "1e4")]:
     EXPERIMENTS[f"siglip2_apex_lr_{_lr_name}"] = replace(
-        EXPERIMENTS["siglip2_apex"],
+    EXPERIMENTS["siglip2_apex"],
         run_name=f"siglip2_apex_lr_{_lr_name}",
         lr_peft=_lr_val,
         epochs_peft=10,
@@ -575,6 +586,7 @@ for _lr_val, _lr_name in [(3e-5, "3e5"), (5e-5, "5e5"), (1e-4, "1e4")]:
         save_top_k=2,
         early_stopping=0,
         soup_strategy="none",
+        adam_beta2=0.95,
         mixing_mode="none",
         use_heavy_aug=False,
     )

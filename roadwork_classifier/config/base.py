@@ -456,12 +456,28 @@ class TrainConfig:
         },
     )
 
+    wsd_lr_min: float = field(
+        default=1e-7,
+        metadata={
+            "doc": "Minimum absolute LR floor for WSD decay. Ignored unless lr_scheduler='wsd'.",
+            "valid_range": (0.0, 1.0),
+        },
+    )
+
     grad_clip: float = field(
         default=1.0, metadata={"doc": "Maximum gradient norm for clipping. 0 to disable.", "valid_range": (0.0, 100.0)}
     )
 
     adam_epsilon: float = field(
         default=1e-7, metadata={"doc": "Epsilon for Adam optimizer numerical stability.", "valid_range": (1e-10, 1e-3)}
+    )
+
+    adam_beta2: float = field(
+        default=0.999,
+        metadata={
+            "doc": "AdamW beta2. Lower values can stabilize short grid runs by adapting the second moment faster.",
+            "valid_range": (0.0, 1.0),
+        },
     )
 
     use_llrd: bool = field(
@@ -778,6 +794,8 @@ class TrainConfig:
                     f"WSD ratios sum to {ratio_sum:.3f}; expected <= 1.0 "
                     "(the remaining fraction stays in the stable phase)."
                 )
+        if not (0.0 <= self.adam_beta2 < 1.0):
+            errors.append("adam_beta2 must satisfy 0 <= adam_beta2 < 1")
 
         # Validate required fields
         if not self.run_name or not self.run_name.strip():
