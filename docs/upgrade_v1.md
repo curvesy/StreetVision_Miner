@@ -1399,6 +1399,540 @@ Everything else should build on top of that.
 
 ---
 
+## What The Current Plan Still Needed
+
+The earlier version of this document was strong on **architecture**, but too light on the **ML strategy layer**.
+
+That gap matters because a perfect codebase shape does not guarantee a strong model.
+
+So the v1 plan must also define:
+
+1. the concrete C-RADIOv4-first training stack
+2. the package/runtime pins
+3. the PEFT decision ladder
+4. the scheduler and optimizer policy
+5. the checkpoint and export policy
+6. the inference and serving policy
+7. the experiment tracking policy
+8. the rule for when DINOv3 is worth adding later
+
+This section fills that gap.
+
+---
+
+## C-RADIOv4-First ML Strategy Layer
+
+### What the first serious v1 model should be
+
+The first serious v1 model should be:
+
+- **C-RADIOv4-H**
+- image-only classifier
+- PEFT-first
+- LP warmup + Stage 1 PEFT + optional Stage 2 partial
+- post-training soup + calibration
+
+Do **not** begin v1 by trying to support:
+
+- every backbone equally
+- every PEFT paper variant
+- every serving mode
+
+The correct order is:
+
+1. one first-class backbone
+2. one first-class training path
+3. one clean export path
+4. then optional expansion
+
+### Why C-RADIOv4-first is reasonable
+
+Official sources support it:
+
+- C-RADIOv4 is a real released model
+- it is multi-teacher distilled from strong vision teachers
+- it includes the kind of representation breadth that makes it a strong first backbone
+
+Sources:
+
+- <https://arxiv.org/abs/2601.17237>
+- <https://huggingface.co/nvidia/C-RADIOv4-H>
+- <https://github.com/NVlabs/RADIO>
+- <https://docs.voxel51.com/plugins/plugins_ecosystem/cradiov4.html>
+
+### What not to promise
+
+No 2026 plan can honestly guarantee **99% MCC or 99% accuracy** from architecture alone.
+
+What a correct plan can do is:
+
+- maximize your probability of getting there
+- reduce wasted runs
+- avoid broken training states
+- create the cleanest path to ensemble/post-training gains later
+
+So the v1 plan should aim for:
+
+- best single-backbone C-RADIOv4 path first
+- then clean expansion if later needed
+
+---
+
+## Runtime And Package Baseline For v1
+
+These should be written into the v1 implementation plan explicitly.
+
+### Python
+
+- `>=3.12`
+
+Reason:
+- modern typing
+- cleaner tooling support
+- better ecosystem alignment in 2026
+
+### Packaging
+
+- `uv`
+- `pyproject.toml`
+- committed lockfile
+- `src` layout
+
+### Core training/runtime packages
+
+The v1 baseline should explicitly pin a modern but sane stack, not just "latest anything".
+
+Recommended baseline policy:
+
+- PyTorch `>=2.7`
+- torchvision matched to torch
+- Transformers pinned to a modern stable range that is validated against your stack
+- PEFT pinned to a validated modern range
+- `safetensors`
+- `datasets`
+- `accelerate`
+- `timm`
+- `albumentations`
+- `scikit-learn`
+
+### Why explicit version policy matters
+
+Your current repo and notes already show that:
+
+- PEFT behavior changes matter
+- checkpoint format assumptions matter
+- Trainer behavior matters
+- `torch.compile` behavior matters
+
+So v1 should not say only "use latest".
+It should say:
+
+- use current validated major versions
+- pin where known regressions exist
+- lock the environment
+
+---
+
+## PEFT Strategy For v1
+
+This is one of the most important missing pieces.
+
+### Day-1 PEFT default
+
+The first v1 default should **not** try to support every 2026 adapter variant.
+
+It should start with:
+
+- LoRA or DoRA
+- explicit target module policy
+- explicit rank policy
+- explicit initialization policy
+
+### Recommendation for v1 default
+
+Use this as the first-class v1 PEFT policy:
+
+- method: **LoRA or DoRA**
+- target modules: explicit C-RADIOv4 vision blocks only
+- text-side exclusion mandatory
+- rank: start with your currently validated family, then compare `r=16` vs `r=32`
+- broad vs `qkv+proj` comparison preserved as an experiment layer
+
+### Why not lead with every new 2025–2026 PEFT paper
+
+Because there are too many:
+
+- DoRA
+- DeLoRA
+- GraLoRA
+- GoRA
+- Null-LoRA
+- AuroRA
+- RandLoRA
+
+The right 2026 engineering move is:
+
+1. preserve one stable first-class PEFT path
+2. create extension points for future variants
+3. do not make exotic variants mandatory in the first clean architecture milestone
+
+### What to design for now
+
+The architecture should make it easy to add these later.
+
+That means:
+
+- `PEFTConfig` must be expressive enough for:
+  - method
+  - rank
+  - alpha
+  - dropout
+  - target resolution mode
+  - init method
+  - optional variant-specific flags
+
+But only a small subset should be active in the first milestone.
+
+### Practical v1 PEFT design requirement
+
+The new PEFT application layer should be capable of supporting:
+
+- LoRA
+- DoRA
+- optional future variants
+
+without needing stage-pipeline rewrites.
+
+That is the 2026-correct design principle.
+
+---
+
+## Optimizer And Scheduler Policy For v1
+
+The system-design plan also needs a concrete optimization layer.
+
+### Scheduler
+
+The v1 plan should explicitly support:
+
+- cosine
+- linear
+- constant
+- WSD
+
+And it should explicitly state:
+
+- **WSD is the preferred PEFT schedule option**
+- Stage 2 may still intentionally use cosine depending on the unfreeze policy
+
+The architecture already has space for this, but the plan should say it clearly.
+
+### Why WSD matters
+
+WSD is not just a nice-to-have.
+
+For PEFT-style training, the stable phase is useful because adapters need time at peak LR before final decay.
+
+So the v1 plan should explicitly treat WSD as:
+
+- a first-class scheduler in the training architecture
+- not an afterthought
+
+### Optimizer
+
+The v1 plan should explicitly support:
+
+- AdamW as baseline
+- fused AdamW where available
+- optimizer grouping as a separate design concern
+
+Optional later:
+
+- C-AdamW or other optimizer experiments
+
+But those should not be required for the first architecture milestone.
+
+### Required architectural boundary
+
+Optimizer logic must live in:
+
+- `train/optim.py`
+
+Scheduler logic must live in:
+
+- `train/schedulers.py`
+
+not inside the trainer assembly file.
+
+---
+
+## Artifact Policy Must Explicitly Include These Rules
+
+The architecture plan already says artifacts should be isolated, but it should be more explicit.
+
+### Required artifact rules
+
+1. no stage shares resume namespace with another stage
+2. no evaluation silently falls back across stage boundaries
+3. no checkpoint is treated as resumable without validation
+4. exported inference artifacts are separate from training stage artifacts
+5. stage completion metadata is explicit and stage-local
+
+### Export policy
+
+The plan should say:
+
+- training checkpoints are for training
+- exported model artifacts are for inference
+- do not use raw stage checkpoints as your inference interface
+
+That distinction is critical.
+
+---
+
+## Inference And Serving Strategy Should Be More Explicit
+
+The current plan says inference is separate, which is correct, but it should specify the order of maturity.
+
+### Phase 1 inference target
+
+Build:
+
+- exporter
+- predictor
+
+Do **not** build serving first.
+
+### Phase 2 inference target
+
+Build:
+
+- ensemble
+- optional TTA
+
+### Phase 3 serving target
+
+Build:
+
+- FastAPI app
+- worker abstraction
+- optional batching
+
+### C-RADIOv4-specific inference requirement
+
+The predictor surface should remain generic, but the backbone-specific load/runtime details must stay behind:
+
+- `models/backbones/cradiov4.py`
+- `models/backbones/radio_common.py`
+
+That is how you stop NVIDIA-specific runtime behavior from polluting the product surface.
+
+---
+
+## Experiment Tracking Policy Is Missing A Decision Rule
+
+The plan says "pick one later", which is directionally right, but the final plan should include the decision rule.
+
+### Recommendation
+
+For v1:
+
+- do **not** block architecture on tracking
+- define a minimal tracking interface
+- wire one backend after the pipeline is stable
+
+### Decision rule
+
+Choose **MLflow** if:
+
+- you want infra-style control
+- you want local/self-hosted artifact lineage
+- you want fewer external dependencies
+
+Choose **W&B** if:
+
+- your priority is experiment dashboarding and run comparison speed
+
+### Important addition to the plan
+
+The architecture should not let tracking backend choice leak everywhere.
+
+Use:
+
+- a thin logging/tracking adapter layer
+
+instead of hard-coding a vendor across the stage code.
+
+---
+
+## The Plan Needs An Explicit “What To Do With DINOv3 Later” Rule
+
+Right now “DINOv3 later” is directionally right, but incomplete.
+
+The plan should say **when** DINOv3 should be added.
+
+### Recommended decision rule
+
+Add DINOv3 later only if one of these becomes true:
+
+1. the best single-backbone C-RADIOv4 path plateaus below target
+2. calibrated post-training improvements stop giving meaningful returns
+3. error analysis shows a complementary failure pattern that a second backbone is likely to help
+4. you are ready to pursue ensemble gains
+
+That way, DINOv3 becomes a deliberate second wave, not a vague “later”.
+
+---
+
+## What To Do With SigLIP2
+
+This also needs to be more explicit in the plan.
+
+### Recommendation
+
+SigLIP2 should be:
+
+- supported only as an optional future extension
+- not migrated in the first serious v1 wave
+
+### Why
+
+- you do not want it as a priority
+- it should not shape the architecture
+- the first wave should stay focused on C-RADIOv4
+
+The plan should say this directly.
+
+---
+
+## Missing Operational Layer
+
+The plan is strong on architecture but should say more about operational engineering.
+
+### Add explicit sections for:
+
+1. repo hygiene rules
+2. dependency pinning policy
+3. release/cutover policy
+4. migration acceptance tests
+5. model export compatibility rules
+
+### Examples of concrete operational rules to add
+
+- no file over ~250 lines without justification
+- no new god config
+- no new stage-specific resume logic outside artifact/checkpoint modules
+- predictor must never import Trainer
+- stage code must not decide global artifact layout
+
+These rules keep v1 from drifting back into the same shape as v0.
+
+---
+
+## Missing Test Strategy Depth
+
+The current plan lists required tests, which is good, but it should distinguish:
+
+### Unit tests
+
+- schema validation
+- protocol behavior
+- checkpoint validation
+- artifact path generation
+
+### Integration tests
+
+- LP -> Stage1 handoff
+- Stage2 artifact safety
+- evaluate fallback safety
+
+### Smoke end-to-end tests
+
+- one tiny C-RADIOv4 run path
+- one export -> predictor path
+
+This is a useful improvement to the plan because it ties tests to architectural risk.
+
+---
+
+## Missing Acceptance Criteria For The Architecture Itself
+
+The plan has cutover criteria, but the architecture section should also say what success looks like structurally.
+
+### Structural acceptance criteria to add
+
+1. no pipeline file above the agreed line budget
+2. no `isinstance` routing in orchestration
+3. no cross-stage artifact pollution possible by construction
+4. one command can run one experiment end-to-end from config composition
+5. one command can export a trained model for inference
+6. inference path can run without PEFT training internals
+
+These are the criteria that tell you the redesign is not just “prettier code”, but a better system.
+
+---
+
+## Final Verdict On `upgrade_v1.md`
+
+### What it already does well
+
+It is already strong at:
+
+- package structure
+- system boundaries
+- module responsibilities
+- migration order
+- toolchain direction
+- C-RADIOv4-first prioritization
+
+### What it was still missing
+
+It was still missing:
+
+1. explicit ML strategy layer
+2. explicit optimizer/scheduler policy
+3. explicit PEFT decision ladder
+4. explicit export/inference maturity order
+5. explicit tracking decision rule
+6. explicit DINOv3-later decision criterion
+7. stronger operational rules
+8. clearer test stratification
+
+### Honest final answer
+
+So:
+
+- **No**, the earlier version was not yet the “complete as hell” final plan.
+- **Yes**, it was a strong architecture plan.
+- **To become the best plan**, it needed the additions above.
+
+That is what I would add to the plan before treating it as the final master blueprint.
+
+---
+
+## What I Would Add To The Plan Now
+
+If you want the shortest exact list of what should be added to `upgrade_v1.md`, it is:
+
+1. a new section: `C-RADIOv4-First ML Strategy Layer`
+2. a new section: `Runtime And Package Baseline`
+3. a new section: `PEFT Strategy For v1`
+4. a new section: `Optimizer And Scheduler Policy`
+5. a new section: `Inference And Serving Maturity Order`
+6. a new section: `Tracking Decision Rule`
+7. a new section: `When DINOv3 Gets Added`
+8. a new section: `Operational Rules`
+9. a new section: `Test Strategy By Risk Level`
+10. a new section: `Architecture Acceptance Criteria`
+
+Those additions would turn it from:
+
+- “strong architecture document”
+
+into:
+
+- “complete v1 system + ML strategy master plan”
+
 ## Old → New Migration Map
 
 ### Config
