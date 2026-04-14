@@ -839,3 +839,4 @@ FINAL:
 ## One-Line Summary
 
 **Switch to r=16 + DoRA** (not r=64 — too large for 4.5K images per 2025 production research) , **add 500 pseudo-labeled dashcam frames** using Qwen2.5-VL-7B (50% real/50% pseudo is the proven optimal ratio) , and **fix Stage 2 to 4 unfrozen blocks** instead of 10 — this combination is the highest-ROI path to 98%+ for your exact dataset size. You are not failing; your r=64 adapter is simply 4× too large for your data volume, and EVA init is blocking Stage 2 from ever running.
+
