@@ -1933,6 +1933,548 @@ into:
 
 - “complete v1 system + ML strategy master plan”
 
+---
+
+# Integrated Final v1 Additions
+
+The sections below are part of the final v1 plan. They are not optional notes.
+
+They define the missing ML strategy, runtime policy, operational policy, and acceptance criteria that must sit alongside the architecture plan.
+
+---
+
+## 1. C-RADIOv4-First ML Strategy Layer
+
+### Primary objective
+
+The first `roadwork_classifier_v1` training target is:
+
+- C-RADIOv4-H
+- image-only binary classifier
+- C-RADIOv4 feature path with strict image preprocessing contract
+- PEFT-first adaptation
+- LP warmup
+- Stage 1 PEFT
+- optional Stage 2 partial unfreeze
+- soup
+- calibration
+- final export
+
+### Why this is the correct first target
+
+C-RADIOv4 already bundles multiple strong teacher signals into one NVIDIA backbone family. That means the initial v1 should exploit that first rather than spending migration energy on multiple parallel backbones immediately.
+
+The first target is not:
+
+- DINOv3
+- SigLIP2
+- ensemble
+- serving
+
+Those can come later.
+
+### First v1 C-RADIOv4 recipe
+
+The first runnable recipe should preserve the known-good old behavior:
+
+- TorchHub or official C-RADIOv4 load path behind a clean backbone interface
+- feature mode equivalent to the current dual/adaptor path if available
+- `[0, 1]` image input contract
+- nearest supported resolution handling
+- vision-only PEFT target resolution
+- explicit text-side exclusion
+- PEFT trainability guard
+- gradient audit guard
+
+### What must not regress
+
+The v1 C-RADIOv4 path must preserve these validated old-repo fixes:
+
+- no text-side LoRA leakage
+- no `lora=0` optimizer state
+- no wrong input-grad hook target
+- no silent missing LoRA gradients
+- no shared LP/Stage1 checkpoint namespace
+- no silent Stage2 fallback to Stage1 artifacts
+
+### Success metric hierarchy
+
+For all C-RADIOv4 runs, select by:
+
+1. `eval_mcc`
+2. `eval_natix_reward_opt`
+3. `eval_balanced_accuracy`
+4. `eval_auroc`
+5. runtime stability
+
+Do not select by plain accuracy alone.
+
+### Target realism
+
+Do not write the plan as if 99% is guaranteed.
+
+The right goal is:
+
+- maximize the single C-RADIOv4 result first
+- then add post-training improvements
+- then decide whether a second backbone is worth the cost
+
+---
+
+## 2. Runtime And Package Baseline
+
+### Required baseline
+
+`roadwork_classifier_v1` should start with:
+
+- Python `>=3.12`
+- `uv`
+- `pyproject.toml`
+- committed lockfile
+- `src` layout
+- `Ruff`
+- `pytest`
+- one static type checker
+- `safetensors`
+
+### Dependency policy
+
+Do not use unbounded "latest everything" as the package policy.
+
+Use:
+
+- modern version ranges
+- explicit compatibility constraints
+- lockfile
+- reproducible environment
+
+### Package groups
+
+Use dependency groups:
+
+- core
+- train
+- infer
+- serve
+- dev
+
+Recommended shape:
+
+```toml
+[project.optional-dependencies]
+train = [
+  "torch",
+  "torchvision",
+  "transformers",
+  "peft",
+  "accelerate",
+  "datasets",
+  "timm",
+  "albumentations",
+]
+infer = [
+  "torch",
+  "safetensors",
+  "pillow",
+]
+serve = [
+  "fastapi",
+  "uvicorn[standard]",
+  "python-multipart",
+]
+dev = [
+  "ruff",
+  "pytest",
+  "pyright",
+]
+```
+
+The key principle:
+
+- inference installs should not require the entire training stack unless absolutely necessary
+
+### Repo hygiene rules
+
+v1 must not include:
+
+- `.venv`
+- `.ruff_cache`
+- egg-info
+- generated checkpoints
+- run artifacts
+- local dataset copies
+- stale research notes inside the importable package tree
+
+---
+
+## 3. PEFT Strategy For v1
+
+### First-class supported methods
+
+v1 should support these first:
+
+- LoRA
+- DoRA
+
+The config should be extensible for:
+
+- DeLoRA
+- GraLoRA
+- other future PEFT variants
+
+but those should not be day-one required methods.
+
+### Why not make every new adapter variant first-class immediately
+
+Because v1’s first job is to establish:
+
+- clean architecture
+- clean C-RADIOv4 path
+- safe artifacts
+- reproducible runs
+
+Adding many PEFT variants before that increases the search space and slows the migration.
+
+### PEFT config schema requirements
+
+`PEFTConfig` must include:
+
+- `method`
+- `r`
+- `alpha`
+- `dropout`
+- `target_modules`
+- `target_resolution_mode`
+- `exclude_modules`
+- `init_lora_weights`
+- `use_rslora`
+- `use_dora`
+- `modules_to_save`
+
+Optional future fields:
+
+- `variant`
+- `rank_pattern`
+- `alpha_pattern`
+- `eva_config`
+- `loftq_config`
+- `variant_kwargs`
+
+### C-RADIOv4 target resolution policy
+
+For C-RADIOv4:
+
+- never use naive broad suffix matching across the whole model
+- resolve exact targets inside the intended vision transformer path
+- exclude text modules defensively
+- fail loudly if trainable LoRA lands under text modules
+
+### PEFT preflight
+
+Before training starts, assert:
+
+- LoRA tensors exist
+- trainable LoRA tensors exist
+- LoRA tensors are in optimizer groups
+- no trainable text-side LoRA exists
+- hook target is valid if gradient checkpointing needs it
+
+### PEFT grad audit
+
+During first optimizer step:
+
+- audit LoRA gradients
+- fail or warn loudly depending on config
+
+For production v1:
+
+- prefer fail-fast for invalid PEFT runs
+
+---
+
+## 4. Optimizer And Scheduler Policy
+
+### Scheduler support
+
+v1 must support:
+
+- cosine
+- linear
+- constant
+- WSD
+
+### WSD role
+
+WSD should be a first-class scheduler for Stage 1 PEFT.
+
+Why:
+
+- adapter training benefits from a stable LR plateau
+- checkpoint branchability is useful for long rented-GPU runs
+- it gives cleaner control over late-stage decay
+
+### Stage 2 scheduler
+
+Stage 2 may intentionally use cosine even if Stage 1 uses WSD.
+
+Reason:
+
+- Stage 2 activates backbone parameters
+- freshly unfrozen parameters often need smoother decay
+- WSD’s sharp cooldown may be too aggressive for partial unfreeze
+
+This must be documented in config and code.
+
+### Optimizer support
+
+Baseline:
+
+- AdamW
+- fused AdamW when supported
+
+Optional later:
+
+- C-AdamW or other optimizer experiments
+
+Do not make optimizer experiments part of the first v1 migration.
+
+### Optimizer grouping
+
+Optimizer logic belongs in:
+
+- `train/optim.py`
+
+Scheduler logic belongs in:
+
+- `train/schedulers.py`
+
+Trainer assembly belongs in:
+
+- `train/trainer.py`
+
+No single trainer factory should own all three indefinitely.
+
+---
+
+## 5. Inference And Serving Maturity Order
+
+### Phase 1: export and local prediction
+
+Build first:
+
+- `infer/exporter.py`
+- `infer/predictor.py`
+
+The exported artifact must be independent from training-stage internals.
+
+### Phase 2: ensemble and TTA
+
+Add after predictor works:
+
+- `infer/ensemble.py`
+- `infer/tta.py`
+
+### Phase 3: serving
+
+Add only after export/predictor are stable:
+
+- `serve/app.py`
+- `serve/worker.py`
+- `serve/schemas.py`
+
+### Serving design rules
+
+- FastAPI route handles HTTP only
+- worker owns model lifecycle
+- batching lives in worker, not route
+- predictor API remains independent from serving framework
+
+### C-RADIOv4 inference rule
+
+RADIO-specific load/runtime logic must stay behind:
+
+- `models/backbones/cradiov4.py`
+- `models/backbones/radio_common.py`
+
+Do not leak TorchHub/HF backend logic into:
+
+- `infer/predictor.py`
+- `serve/app.py`
+
+---
+
+## 6. Tracking Decision Rule
+
+### Do not block v1 on tracking
+
+The first v1 milestone should not require MLflow or W&B.
+
+It should provide a thin tracking interface.
+
+### Choose MLflow if:
+
+- you want self-hosted artifact lineage
+- you want more infra control
+- you want fewer external SaaS assumptions
+
+### Choose W&B if:
+
+- live dashboards and comparison UI are most important
+- you want faster visual run comparison
+
+### Architecture rule
+
+Tracking backend choice must not leak into every stage file.
+
+Use:
+
+- `train/tracking.py`
+
+or:
+
+- `train/telemetry.py` plus a backend adapter
+
+---
+
+## 7. DINOv3-Later Decision Rule
+
+DINOv3 should be migrated later only if one of these is true:
+
+1. best single C-RADIOv4 path plateaus below target
+2. C-RADIOv4 post-training improvements stop helping
+3. error analysis shows DINOv3 is likely to fix a complementary failure mode
+4. you are ready for ensemble work
+
+Do not migrate DINOv3 just because it exists.
+
+Do migrate it if:
+
+- it has a clear role in improving final performance
+
+This keeps v1 focused.
+
+---
+
+## 8. SigLIP2 Policy
+
+SigLIP2 should be:
+
+- deferred
+- optional
+- not part of first migration
+
+Reason:
+
+- you do not want it as a priority
+- C-RADIOv4 already incorporates SigLIP2 teacher signal
+- migrating SigLIP2 first would dilute the C-RADIOv4-first plan
+
+If SigLIP2 returns later, it should enter through:
+
+- the same backbone protocol
+- a separate Hydra experiment group
+- no changes to core pipeline code
+
+---
+
+## 9. Operational Rules
+
+These rules stop v1 from becoming v0 again.
+
+1. no file over ~250 lines without justification
+2. no stage logic in CLI files
+3. no artifact layout logic inside stage implementation files
+4. no direct `isinstance` routing in pipeline code
+5. no training-stage internals in predictor code
+6. no shared checkpoint namespace between stages
+7. no silent fallback from later-stage artifacts to earlier-stage artifacts
+8. no experiment definitions as giant Python factories
+9. no unvalidated runtime config entering training
+10. no optional tools hardcoded everywhere before architecture is stable
+
+---
+
+## 10. Test Strategy By Risk Level
+
+### Unit tests
+
+Required:
+
+- config schema validation
+- Hydra experiment resolution
+- artifact path generation
+- checkpoint validation
+- PEFT target resolution
+- Natix reward objective
+
+### Integration tests
+
+Required:
+
+- LP -> Stage 1 handoff
+- Stage 1 PEFT artifact save/load
+- Stage 2 artifact safety
+- evaluate fallback failure behavior
+- export -> predictor load
+
+### Smoke tests
+
+Required:
+
+- one tiny C-RADIOv4 smoke path
+- one config load + model build path
+- one predictor path with dummy image
+
+### Why this matters
+
+These tests target the exact bugs your old repo already experienced:
+
+- wrong gradient path
+- wrong optimizer grouping
+- wrong artifact fallback
+- wrong stage resume
+- wrong inference/training coupling
+
+---
+
+## 11. Architecture Acceptance Criteria
+
+The v1 architecture is acceptable only when:
+
+1. C-RADIOv4 can run smoke + LP + Stage 1 from one Hydra experiment
+2. each stage writes only to its own artifact directory
+3. Stage 1 cannot resume from LP checkpoints
+4. evaluate cannot silently load the wrong model
+5. predictor can run without importing Trainer
+6. PEFT preflight catches invalid adapter states before training
+7. all critical transition tests pass
+8. C-RADIOv4 model code is isolated from pipeline code
+9. config is composed declaratively, not through giant Python factories
+10. old package can remain as fallback while v1 proves itself
+
+---
+
+## 12. Final Complete v1 Definition
+
+The complete `roadwork_classifier_v1` plan is:
+
+- C-RADIOv4-first
+- HF Trainer + PEFT first
+- optional Fabric later
+- Hydra + Pydantic config
+- uv + src layout
+- Ruff + pytest + type checking
+- explicit stages
+- explicit artifacts
+- explicit guards
+- explicit telemetry
+- exported inference artifacts
+- predictor independent from training
+- DINOv3 only if justified by results
+- SigLIP2 deferred
+
+That is the complete 2026 direction.
+
 ## Old → New Migration Map
 
 ### Config
