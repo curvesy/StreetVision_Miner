@@ -92,6 +92,84 @@ So the first redesign target is **architecture**, not **framework branding**.
 
 ---
 
+## Canonical v1 Decisions
+
+This section is the source of truth.
+
+If a later or older section appears softer or different, this table wins.
+
+The rest of the document gives rationale, migration detail, and implementation notes.
+
+### Final decision table
+
+| Area | Canonical decision |
+|---|---|
+| Package strategy | Build `roadwork_classifier_v1` in parallel; do not keep expanding the old package. |
+| Model priority | C-RADIOv4-first. DINOv3 only after C-RADIOv4 plateaus or error analysis proves complementary value. SigLIP2 standalone deferred. |
+| C-RADIO backend | Use official Hugging Face C-RADIOv4 loading first with a pinned model revision. Keep TorchHub only as fallback/compatibility path. |
+| Remote code policy | If `trust_remote_code=True` is required, pin `revision`, record commit/model revision in `run_manifest.json`, and do not use floating `main` for serious runs. |
+| License/model-card policy | Capture C-RADIOv4 license/model-card metadata in exported artifacts and create a project `MODEL_CARD.md` before deployment. |
+| Training engine | HF Trainer + PEFT for v1 Phase 1. Fabric only after the architecture is stable and only if it solves a concrete problem. |
+| Config | `jsonargparse` + Pydantic v2 validation as canonical v1 config stack. Keep YAML experiment files. Hydra is legacy/fallback rationale only. |
+| Package/runtime | `uv`, `src/` layout, locked dependencies, Python 3.12+, target PyTorch 2.11 after local C-RADIO smoke validates CUDA/runtime compatibility. |
+| PEFT baseline | Official LoRA/DoRA with all-linear C-RADIO vision targets and no text-side LoRA. |
+| PEFT required branches | DoRA comparison, GraLoRA/DeLoRA branches, and LoRAM-init branch are required. AuroRA is high-upside experimental branch only if implementation is reliable. |
+| PEFT promotion | New PEFT method becomes default only if it improves MCC/Natix reward, preserves calibration, survives test, and does not add unacceptable complexity/cost. |
+| Feature mode | Required C-RADIO ablation: `dual_blend` vs `siglip_summary`. Pick by Natix reward, MCC, ECE, FP cost, and latency. |
+| Input gradients | Keep C-RADIO vision-stem input-grad hook/checkpointing guard. Invalid LoRA gradients must fail before training. |
+| `torch.compile` | Default `false` for C-RADIO PEFT. No global Dynamo suppress-errors. Compile only as explicit experimental run. |
+| LP | Separate LP stage directory. LP checkpoints never share Stage 1 resume namespace. |
+| Stage 1 scheduler | WSD. Full runs use WSD with stable-phase checkpoint harvesting. |
+| Stage 2 scheduler | Cosine by default for partial unfreeze. WSD Stage 2 only as ablation. |
+| WSD-S | Planned advanced mode for branchable cooldowns from stable-phase checkpoints. |
+| EMA | Mandatory for full Stage 1 and Stage 2 candidate runs. Optional only for smoke/debug. |
+| Soup | Greedy soup from EMA checkpoints. Optimize Natix reward first, MCC second. |
+| CutMix | Disabled for LP and Stage 1 baseline. Stage 2-only ablation with conservative alpha. |
+| TTA | Selective TTA only. Identity first, exact 518/384/256 view ladder, confidence skip, logit averaging. |
+| Calibration | Temperature scaling with explicit ECE gate. Threshold optimized on `val_calib`, not fixed at `0.5`. |
+| Ensemble | Future only. Fuse logits, calibrate after fusion, threshold after calibration. Do not average probabilities as primary path. |
+| Data versioning | Use strict dataset manifest/hash versioning on day one. Add DVC if dataset churn becomes significant. |
+| Data validation | Training must fail on missing/unreadable images, invalid labels, split leakage, duplicate leakage, or missing required metadata. |
+| Split policy | Split by sequence/GPS/time/source group where available. Avoid random image split if frames are correlated. |
+| Leakage checks | Use path/hash checks and optional embedding/perceptual-hash neighbor checks across train/val/test. |
+| Domain workflow | ROADWork-style ontology, hard mining, active label cleaning, temporal propagation candidates, and bucket metrics are first-class. |
+| Evidence lane | Primary classifier first, but v1 architecture must reserve dense-feature/evidence mining path. |
+| Tracking | Do not block Phase 1 on SaaS. Provide tracking interface. Local MLflow is preferred default optional backend. |
+| CI | Add CI for `ruff`, type checking, unit tests, config resolution, and no-GPU smoke. GPU smoke can be scheduled/manual. |
+| Export artifact | Export must include weights, preprocessing config, model revision, PEFT config, calibration, threshold, label schema, metrics, dataset version, license info, and run manifest. |
+| Production monitoring | Track score drift, threshold hit rate, uncertainty buckets, calibration drift, and FP/FN review queues. |
+| File size rule | No core source file over ~250 lines without a written reason. Split by responsibility. |
+
+### Supersession rule
+
+The document was built over several research passes.
+
+Some older sections intentionally show the reasoning path.
+
+When there is conflict:
+
+1. this canonical table wins
+2. `Addendum v2` wins over `Final Addendum`
+3. `Final Addendum` wins over earlier architecture-only sections
+4. implementation must follow the stricter guardrail
+
+### What this means practically
+
+The first build target is not “implement every future idea.”
+
+The first build target is:
+
+1. clean v1 package
+2. pinned C-RADIOv4 HF load path
+3. valid PEFT training with no text-side LoRA
+4. isolated stages and artifacts
+5. strict dataset/version/split validation
+6. EMA + WSD + greedy soup + calibration
+7. hard-mining and label-cleaning outputs
+8. predictor/export contract that can be trusted
+
+---
+
 ## What This Plan Reads And Consolidates
 
 This plan synthesizes:
@@ -136,7 +214,9 @@ Relevant facts:
 
 - C-RADIOv4-H is a real released model
 - the official materials describe updated teacher supervision including SigLIP2, DINOv3, and SAM3
-- the official usage stack still emphasizes TorchHub and adaptor-aware behavior
+- v1 should prefer the official Hugging Face load path with pinned revision for reproducibility
+- TorchHub remains a compatibility fallback because the RADIO ecosystem still has TorchHub-oriented examples
+- adaptor-aware behavior still matters
 - the preprocessing contract still matters
 - flexible resolution support is still a feature of the RADIO family
 
@@ -1422,6 +1502,8 @@ This section fills that gap.
 
 ## C-RADIOv4-First ML Strategy Layer
 
+> Canonical note: this section is rationale. Final implementation follows `Canonical v1 Decisions`, `Addendum v2`, and `Addendum v3`.
+
 ### What the first serious v1 model should be
 
 The first serious v1 model should be:
@@ -1535,6 +1617,8 @@ It should say:
 
 ## PEFT Strategy For v1
 
+> Canonical note: this earlier PEFT section is superseded by `Canonical v1 Decisions` and `W. PEFT Method Ladder`. Keep it as rationale only.
+
 This is one of the most important missing pieces.
 
 ### Day-1 PEFT default
@@ -1608,6 +1692,8 @@ That is the 2026-correct design principle.
 ---
 
 ## Optimizer And Scheduler Policy For v1
+
+> Canonical note: this earlier scheduler section is superseded by `Canonical v1 Decisions`, `D. Scheduler And Optimizer Policy`, and `Y. WSD-S And Branchable Cooldown Doctrine`.
 
 The system-design plan also needs a concrete optimization layer.
 
@@ -2657,6 +2743,8 @@ SigLIP2 can return later only as:
 
 ## B. PEFT Strategy For C-RADIOv4
 
+> Canonical note: this section is superseded by `W. PEFT Method Ladder` for final PEFT method ordering and promotion rules.
+
 ### Day-1 PEFT baseline
 
 The first v1 baseline should be conservative and official-library-first:
@@ -2748,6 +2836,8 @@ They do not belong in the CLI.
 
 ## C. LoRA Initialization Policy
 
+> Canonical note: this section is superseded by `W. PEFT Method Ladder`. Final policy: PiSSA for compatibility baseline, LoRAM as required branch, EVA only for final ceiling run or controlled ablation.
+
 ### Default
 
 Use official PEFT initialization first:
@@ -2788,6 +2878,8 @@ This respects the user's requirement:
 ---
 
 ## D. Scheduler And Optimizer Policy
+
+> Canonical note: this section remains mostly valid, but `Y. WSD-S And Branchable Cooldown Doctrine` adds the final branchable-cooldown policy.
 
 ### Stage scheduler policy
 
@@ -3034,6 +3126,8 @@ Secondary objective:
 
 ## G. Augmentation Policy
 
+> Canonical note: the final CutMix policy is `AK. CutMix Final Policy`. If this section sounds softer, `AK` wins.
+
 ### Training augmentations
 
 Use stage-specific augmentation.
@@ -3085,6 +3179,8 @@ This belongs in:
 ---
 
 ## H. EMA Policy
+
+> Canonical note: this section is superseded by `Z. EMA Is Mandatory For Full Runs`. EMA is mandatory for full candidate runs and optional only for smoke/debug.
 
 v1 should support EMA, but it does not need to be mandatory in the first scaffold.
 
@@ -3219,6 +3315,8 @@ Predictor must load and apply calibration.
 ---
 
 ## K. TTA Policy
+
+> Canonical note: this section is superseded by `AE. Selective TTA Policy`. Final policy is selective TTA only, identity first, confidence skip, and logit averaging.
 
 TTA is for final inference and final evaluation only.
 
@@ -4923,3 +5021,1091 @@ After this addendum, the complete target is:
 - no training/inference entanglement
 
 This is the strongest v1 plan currently represented by the local research docs.
+
+---
+
+## Addendum v3 — Production Completeness And Cleanup Layer
+
+This section closes the remaining engineering gaps that are not model-recipe problems.
+
+These are the pieces that make the plan usable as a professional implementation spec instead of an append-only research document.
+
+---
+
+## AR. Canonical Sections To Preserve During Cleanup
+
+When this document is later refactored into a shorter spec, preserve these sections as canonical:
+
+1. `Canonical v1 Decisions`
+2. `Target Repository Layout`
+3. `File Responsibility Rules`
+4. `Training Architecture For v1`
+5. `Artifact And Checkpoint Design`
+6. `Inference Design For v1`
+7. `Addendum v2`
+8. `Addendum v3`
+
+Older duplicated sections can be kept as rationale or moved to:
+
+```text
+docs/archive/upgrade_v1_research_notes.md
+```
+
+Do not delete useful detail.
+
+But do not make future agents read five competing PEFT/TTA/CutMix policies.
+
+---
+
+## AS. Official C-RADIOv4 Loading And Revision Policy
+
+v1 should prefer the official Hugging Face loading path for reproducible runs.
+
+TorchHub remains a fallback.
+
+### Primary loader
+
+Default config:
+
+```yaml
+model:
+  provider: huggingface
+  name_or_path: nvidia/C-RADIOv4-H
+  revision: <pinned_commit_or_release>
+  trust_remote_code: true
+  processor: CLIPImageProcessor
+```
+
+### Fallback loader
+
+Fallback config:
+
+```yaml
+model:
+  provider: torchhub
+  repo: NVlabs/RADIO
+  revision: <pinned_commit>
+```
+
+### Required manifest fields
+
+Every run must record:
+
+```json
+{
+  "model_provider": "huggingface",
+  "model_name_or_path": "nvidia/C-RADIOv4-H",
+  "model_revision": "...",
+  "trust_remote_code": true,
+  "processor_class": "CLIPImageProcessor",
+  "radio_backend": "...",
+  "feature_mode": "dual_blend"
+}
+```
+
+### Security rule
+
+`trust_remote_code=True` is allowed only when:
+
+- revision is pinned
+- model card URL is recorded
+- license is recorded
+- the code revision is included in the run manifest
+
+No serious training run should load floating `main`.
+
+---
+
+## AT. License And Model Card Policy
+
+v1 must treat model-card and license metadata as production artifacts.
+
+### Required project files
+
+Add:
+
+```text
+MODEL_CARD.md
+LICENSES.md
+docs/model_sources.md
+```
+
+### Exported artifact metadata
+
+Every exported model must include:
+
+```text
+export/
+  model.safetensors
+  preprocessor.json
+  calibration.json
+  threshold.json
+  label_schema.json
+  run_manifest.json
+  metrics.json
+  dataset_manifest.json
+  model_card_snapshot.json
+  licenses.json
+```
+
+### Required model-card content
+
+`MODEL_CARD.md` must include:
+
+- intended use
+- out-of-scope use
+- dataset version
+- split policy
+- known failure buckets
+- calibration method
+- threshold objective
+- model source and license
+- C-RADIOv4 revision
+- evaluation metrics
+- limitations
+- monitoring expectations
+
+---
+
+## AU. Data Versioning And Manifest Policy
+
+Data quality is now a first-class part of v1.
+
+### Day-one requirement
+
+Implement manifest/hash versioning even if DVC is not adopted immediately.
+
+Required file:
+
+```text
+data/versions/<version>/manifest.json
+```
+
+Each image record should include:
+
+```json
+{
+  "sample_id": "...",
+  "path": "...",
+  "sha256": "...",
+  "label": 0,
+  "split": "train",
+  "source_id": "...",
+  "sequence_id": "...",
+  "timestamp": "...",
+  "gps_cluster": "...",
+  "width": 4032,
+  "height": 3024
+}
+```
+
+Fields can be `null` when unavailable, but the schema must be explicit.
+
+### When to add DVC
+
+Add DVC when:
+
+- dataset changes frequently
+- multiple machines share datasets
+- model/data lineage becomes hard to audit manually
+- label-cleaning rounds become common
+
+Until then:
+
+- manifest+hash is mandatory
+- DVC is optional
+
+---
+
+## AV. Data Validation Gates
+
+Training must fail before GPU rental if the dataset is invalid.
+
+### Required preflight checks
+
+Before any training stage:
+
+1. image path exists
+2. image is readable
+3. image mode can be converted to RGB
+4. label is valid
+5. split value is valid
+6. no duplicate `sample_id`
+7. no duplicate file hash across splits unless explicitly allowed
+8. no near-duplicate leakage across train/val/test when hash/embedding checks are enabled
+9. no sequence leakage across train/val/test when `sequence_id` exists
+10. no GPS/time leakage across splits when metadata exists
+11. class balance report is written
+12. resolution distribution report is written
+
+### Outputs
+
+```text
+runs/<run>/preflight/data_validation.json
+runs/<run>/preflight/split_report.json
+runs/<run>/preflight/leakage_report.json
+```
+
+### Implementation files
+
+```text
+src/roadwork_classifier_v1/data/validation.py
+src/roadwork_classifier_v1/data/leakage.py
+src/roadwork_classifier_v1/data/manifests.py
+```
+
+### Optional tool integration
+
+Great Expectations or another validation tool can be added later.
+
+Do not block v1 on it.
+
+The core validation logic should be Python-native and testable.
+
+---
+
+## AW. Split Policy And Leakage Prevention
+
+Random image split is unsafe for dashcam/video data.
+
+### Split priority
+
+Use the strongest available grouping:
+
+1. sequence id
+2. GPS cluster
+3. time/session id
+4. source/upload id
+5. perceptual hash cluster
+6. embedding nearest-neighbor cluster
+7. random split only if none of the above exists
+
+### Required rule
+
+No group should appear in more than one of:
+
+- train
+- val_model
+- val_calib
+- test
+
+### Leakage checks
+
+v1 should support:
+
+- exact SHA256 duplicate check
+- perceptual hash near-duplicate check
+- embedding nearest-neighbor split leakage check
+
+The embedding check can use exported C-RADIO features after the first feature-extraction pass.
+
+---
+
+## AX. CI And Local Quality Gates
+
+v1 needs CI before it needs more model variants.
+
+### Required local commands
+
+```bash
+uv run ruff check .
+uv run ruff format --check .
+uv run pyright
+uv run pytest
+uv run roadwork-config-check experiment=cradiov4h_dual_blend_dora_r64_pissa_lpft_wsd
+```
+
+### Required CI jobs
+
+```text
+.github/workflows/ci.yaml
+  lint
+  typecheck
+  unit-tests
+  config-resolution
+  no-gpu-smoke
+```
+
+### Optional GPU CI
+
+GPU smoke can be:
+
+- manual
+- scheduled
+- run only before serious GPU rental
+
+GPU CI should verify:
+
+- model build
+- one forward pass
+- one backward pass
+- LoRA grad audit
+- artifact save/load
+
+---
+
+## AY. Tracking And Experiment Registry Policy
+
+Tracking should not pollute stage logic.
+
+But v1 should not be blind.
+
+### Interface first
+
+Create:
+
+```text
+train/tracking.py
+```
+
+with a backend-neutral API:
+
+```python
+tracker.log_params(...)
+tracker.log_metrics(...)
+tracker.log_artifact(...)
+tracker.end_run(...)
+```
+
+### Default backend
+
+Use local filesystem tracking by default.
+
+Optional preferred backend:
+
+- local MLflow
+
+Reason:
+
+- good artifact lineage
+- local-first
+- model evaluation and registry concepts map well to this project
+
+W&B remains optional if live dashboard comparison becomes more valuable.
+
+### Required run registry
+
+Even without MLflow, write:
+
+```text
+runs/registry.csv
+```
+
+Fields:
+
+- run id
+- experiment name
+- git commit
+- dataset version
+- model revision
+- feature mode
+- PEFT method
+- best MCC
+- best Natix reward
+- ECE
+- threshold
+- status
+
+---
+
+## AZ. Production Monitoring Policy
+
+Deployment does not end at export.
+
+The predictor must make monitoring possible.
+
+### Required logged fields per prediction
+
+```json
+{
+  "sample_id": "...",
+  "timestamp": "...",
+  "raw_logit": 0.0,
+  "calibrated_probability": 0.0,
+  "threshold": 0.0,
+  "decision": 0,
+  "uncertainty_bucket": "low|medium|high",
+  "model_version": "...",
+  "dataset_version": "...",
+  "preprocessor_version": "..."
+}
+```
+
+### Monitoring metrics
+
+Track:
+
+- score distribution drift
+- class decision rate
+- uncertainty bucket rate
+- threshold margin distribution
+- abstain/review rate
+- FP/FN review outcomes when labels arrive
+- calibration drift when delayed labels exist
+
+### Review loop
+
+High-uncertainty predictions should feed:
+
+```text
+analysis/review_queue.csv
+```
+
+This connects deployment back to active label cleaning.
+
+---
+
+## BA. Final Export Contract
+
+The exported model is not just weights.
+
+It is a complete decision artifact.
+
+### Required export tree
+
+```text
+export/<model_version>/
+  weights/
+    model.safetensors
+    adapter_model.safetensors
+    adapter_config.json
+  preprocessing/
+    preprocessor.json
+    image_size.json
+    normalization.json
+  decision/
+    calibration.json
+    threshold.json
+    label_schema.json
+  metadata/
+    run_manifest.json
+    dataset_manifest.json
+    metrics.json
+    bucket_metrics.json
+    model_card_snapshot.json
+    licenses.json
+```
+
+### Predictor load rule
+
+`infer/predictor.py` must load from the export tree only.
+
+It must not require:
+
+- HF Trainer
+- training config internals
+- optimizer state
+- checkpoint discovery
+
+### Export validation
+
+Add:
+
+```text
+tests/integration/test_export_predictor_roundtrip.py
+```
+
+The test must:
+
+1. load exported artifact
+2. run one image
+3. apply preprocessing
+4. apply calibration
+5. apply threshold
+6. return decision schema
+
+---
+
+## BB. Plan Cleanup Rule For Future Agents
+
+This document is intentionally complete.
+
+But future implementation agents should not treat every repeated paragraph as a separate task.
+
+Execution order:
+
+1. read `Canonical v1 Decisions`
+2. read `Target Repository Layout`
+3. read `Addendum v2`
+4. read `Addendum v3`
+5. use older sections only for rationale
+
+If there is conflict:
+
+- canonical table wins
+- stricter guardrail wins
+- latest addendum wins
+- implementation must stay testable and config-driven
+
+---
+
+## BC. 2026 Package And Experiment Update Policy
+
+This section integrates the useful parts of:
+
+- [upgrade_v1_2026_update.md](/home/sina/projects/driver/docs/upgrade_v1_2026_update.md)
+
+It does not blindly copy unverified package pins.
+
+It converts the update into a professional policy:
+
+- prefer latest validated stack
+- avoid old/stagnant choices when a better maintained alternative exists
+- smoke-test C-RADIO before renting serious GPU
+- keep experiments tiered so the repo does not become chaotic
+
+---
+
+## BD. Config Stack Replacement — Hydra Out, jsonargparse In
+
+Hydra was a good historical choice.
+
+For this v1 project, it is no longer the canonical choice.
+
+Reason:
+
+- Hydra stable release cadence is old
+- OmegaConf-centered behavior adds another config dialect
+- v1 needs clean type-driven config, YAML experiment files, and explicit validation
+- the project should not start new architecture on a stagnant config stack if an active alternative works
+
+### Canonical config stack
+
+Use:
+
+```text
+jsonargparse + Pydantic v2
+```
+
+Roles:
+
+- `jsonargparse`: CLI, config-file loading, overrides, subcommands
+- `Pydantic v2`: runtime validation, schema constraints, cross-field checks
+- YAML files: experiment composition
+
+### Why jsonargparse
+
+Use `jsonargparse` because:
+
+- it is actively maintained
+- it powers LightningCLI
+- it supports YAML config files
+- it supports typed CLIs
+- it avoids Hydra-specific global magic
+- it fits the “explicit stage pipeline” architecture
+
+### Where tyro fits
+
+Use `tyro` only for small developer tools:
+
+- config inspection
+- dataset validation helper
+- one-off export utility
+
+Do not use tyro as the primary experiment system if the project needs YAML experiment definitions.
+
+### Where draccus fits
+
+`draccus` is acceptable as a future alternative if `jsonargparse` feels too heavy.
+
+Do not start with it unless a spike proves it handles all required nested experiment composition cleanly.
+
+### New config layout
+
+Replace prior Hydra wording with:
+
+```text
+conf/
+  experiments/
+    cradiov4h_dual_blend_dora_r64_pissa_lpft_wsd.yaml
+    cradiov4h_siglip_summary_dora_r64_pissa_lpft_wsd.yaml
+  model/
+  peft/
+  train/
+  data/
+  runtime/
+```
+
+### Required implementation files
+
+```text
+src/roadwork_classifier_v1/config/
+  schemas/
+  loader.py
+  overrides.py
+  validation.py
+```
+
+### CLI example
+
+```bash
+uv run roadwork-train fit \
+  --config conf/experiments/cradiov4h_dual_blend_dora_r64_pissa_lpft_wsd.yaml \
+  --train.stage1.epochs=60
+```
+
+### Supersession
+
+All earlier “Hydra is the right answer” sections are now rationale only.
+
+Canonical v1 uses `jsonargparse + Pydantic v2`.
+
+---
+
+## BE. Runtime Version Policy — Latest, But Validated
+
+The goal is not “old stable.”
+
+The goal is “latest stack that passes C-RADIO smoke and PEFT roundtrip.”
+
+### Target stack
+
+Target:
+
+```toml
+requires-python = ">=3.12"
+
+dependencies = [
+  "torch>=2.11.0",
+  "torchvision",              # matched to torch from official PyTorch index
+  "transformers>=5.5.0,<6.0",
+  "peft>=0.18.1",
+  "accelerate",
+  "safetensors>=0.7.0",
+  "jsonargparse",
+  "pydantic>=2.12",
+  "ruff",
+  "pyright",
+  "pytest",
+]
+```
+
+### Important PEFT note
+
+Do not hard-require `peft>=0.19.0` until the resolver proves that stable release exists in the selected package index.
+
+Policy:
+
+- use latest stable PEFT available from PyPI/index
+- if GraLoRA/DeLoRA requires a newer release, put that in a separate experiment environment
+- never block the baseline C-RADIO run on a package release that is not resolvable
+
+### PyTorch 2.11 rule
+
+PyTorch 2.11 is the target.
+
+But before a serious rented-GPU run:
+
+1. install with the correct CUDA wheel index
+2. run C-RADIO HF load smoke
+3. run PEFT injection smoke
+4. run one forward/backward
+5. run PEFT checkpoint save/load
+
+If any of those fail, freeze on the newest version that passes.
+
+### Transformers v5 rule
+
+Transformers v5 is canonical for v1.
+
+But before training:
+
+- verify C-RADIO HF loading
+- verify processor/preprocessing contract
+- verify PEFT wrapper behavior
+- verify safetensors checkpoint roundtrip
+- record exact version in `run_manifest.json`
+
+---
+
+## BF. Updated PEFT Experiment Ladder
+
+The PEFT ladder now includes verified modern branches from the 2026 update.
+
+### Tier 0: baseline correctness
+
+```yaml
+peft:
+  method: lora
+  r: 64
+  alpha: 64
+  dropout: 0.05
+  target_modules: ["attn.qkv", "attn.proj", "mlp.fc1", "mlp.fc2"]
+  exclude_modules: ["text_model"]
+  init_lora_weights: pissa_niter_16
+```
+
+### Tier 1: first serious branch
+
+```yaml
+peft:
+  method: lora
+  use_dora: true
+  r: 32
+  alpha: 64
+```
+
+Reason:
+
+- DoRA can get strong quality at lower rank because magnitude is learned separately
+- compare against LoRA r64, do not assume
+
+### Tier 2: modern PEFT branches
+
+Add these as official experiment configs if supported by the installed PEFT version:
+
+```text
+peft/gralora_r32_all_linear.yaml
+peft/delora_r64_all_linear.yaml
+```
+
+Purpose:
+
+- GraLoRA: higher effective adaptation capacity without blindly increasing rank
+- DeLoRA: stability branch if DoRA/LoRA shows divergence or poor Stage 2 behavior
+
+### Tier 3: later PEFT branches
+
+Add only after Tier 0-2 are compared:
+
+- C3A
+- WaveFT
+- LoRA+
+- RandLoRA
+- AuroRA if a reliable implementation exists
+
+### Skip for now
+
+Skip:
+
+- token-selective methods for single-task image classification
+- context-compression adapters
+- tensor-parallel communication adapters
+- any method requiring vendored fragile code before baseline is stable
+
+---
+
+## BG. Updated Optimizer Experiment Ladder
+
+Do not replace AdamW before the baseline.
+
+Add modern optimizers as controlled experiments.
+
+### Baseline
+
+```yaml
+optimizer:
+  name: adamw
+  fused: true
+  beta1: 0.9
+  beta2: 0.999
+```
+
+### Tier 1 optimizer experiment
+
+Schedule-Free AdamW:
+
+```yaml
+optimizer:
+  name: schedule_free_adamw
+  warmup_steps: 500
+  lr: 1.0e-4
+train:
+  scheduler: none
+```
+
+Purpose:
+
+- test whether removing scheduler choice improves stability and reduces tuning burden
+
+Promotion rule:
+
+- must beat WSD baseline on Natix reward or MCC
+- must not worsen calibration
+- must not complicate checkpoint resume
+
+### Tier 2 optimizer experiment
+
+Muon/Riemannian-style LoRA optimizer:
+
+```yaml
+optimizer:
+  name: muon_lora_hybrid
+```
+
+Rules:
+
+- apply only to 2D adapter matrices
+- keep AdamW for head, bias, norm, scalar, and non-matrix params
+- must log parameter grouping explicitly
+
+This is not day-one.
+
+---
+
+## BH. Updated Soup And Adapter Merging Ladder
+
+Baseline remains greedy soup.
+
+Add PEFT merging experiments only after baseline soup works.
+
+### Baseline
+
+```yaml
+soup:
+  method: greedy
+  candidate_source: ema_checkpoints
+  top_k: 8
+```
+
+### Tier 1 merging experiment
+
+TIES:
+
+```yaml
+soup:
+  method: ties
+  density: 0.5
+```
+
+Purpose:
+
+- resolve sign conflicts between adapters/checkpoints
+
+### Tier 2 merging experiment
+
+DARE + TIES:
+
+```yaml
+soup:
+  method: dare_ties
+  density: 0.7
+```
+
+Rule:
+
+- do not tune density endlessly
+- compare against greedy soup using the same candidate set
+
+---
+
+## BI. Updated Calibration Ladder
+
+Baseline remains temperature scaling because it is simple and reliable.
+
+Add focal temperature scaling as a controlled branch.
+
+### Baseline
+
+```yaml
+calibration:
+  method: temperature
+  optimizer: lbfgs
+  temperature_bounds: [0.5, 5.0]
+  acceptance_ece: 0.05
+```
+
+### Tier 1 calibration experiment
+
+```yaml
+calibration:
+  method: focal_temperature
+  optimize:
+    - temperature
+    - focal_gamma
+```
+
+Purpose:
+
+- test whether calibration aligned with focal/ASL-style training improves ECE/NLL
+
+Promotion rule:
+
+- must reduce ECE or NLL
+- must not reduce Natix reward after thresholding
+
+### Later calibration experiments
+
+Only if needed:
+
+- Venn-Abers
+- Platt
+- instance-wise temperature
+- adaptive calibration branch
+
+---
+
+## BJ. Deployment Acceleration Roadmap
+
+Training acceleration and inference acceleration are separate.
+
+### Training
+
+Default:
+
+- `torch_compile: false` for C-RADIO PEFT
+
+Reason:
+
+- correctness first
+- old repo hit Inductor/C-RADIO/PEFT failures
+
+### Server inference
+
+First acceleration experiment:
+
+```yaml
+inference:
+  torch_compile: true
+  compile_mode: reduce-overhead
+```
+
+Rules:
+
+- compile fixed input shapes first
+- benchmark cold start separately from steady state
+- compare no-compile vs compile latency
+
+### PyTorch-native export
+
+Add:
+
+```text
+infer/export_torch.py
+```
+
+Use `torch.export` when:
+
+- PyTorch-native deployment is acceptable
+- model graph exports cleanly
+- C-RADIO remote/custom code path does not block export
+
+### Edge/NVIDIA deployment
+
+Use ONNX + TensorRT only if:
+
+- edge deployment is required
+- TensorRT supports the exported graph
+- calibration/threshold/preprocessing remain identical
+
+Files:
+
+```text
+infer/export_onnx.py
+infer/export_tensorrt.py
+```
+
+Do not build TensorRT first.
+
+Build a correct predictor/export contract first.
+
+---
+
+## BK. Albumentations And License Policy
+
+Keep:
+
+```text
+albumentations==2.0.8 or validated compatible range
+```
+
+Do not switch to AlbumentationsX or any replacement without license review.
+
+Reason:
+
+- augmentation libraries can have license implications
+- NATIX/commercial use must avoid accidental AGPL/commercial-license violations
+
+All dependency licenses must be captured in:
+
+```text
+metadata/licenses.json
+```
+
+for exported artifacts.
+
+---
+
+## BL. Updated v1 Execution Order With 2026 Changes
+
+### Phase 0: environment proof
+
+1. create v1 package
+2. create `pyproject.toml`
+3. lock with `uv`
+4. install PyTorch 2.11 target stack
+5. run no-GPU tooling tests
+6. run C-RADIO HF load smoke
+7. run PEFT checkpoint roundtrip
+
+### Phase 1: config and architecture
+
+1. implement `jsonargparse + Pydantic v2`
+2. implement config schemas
+3. implement artifact paths
+4. implement dataset manifest validation
+5. implement split leakage checks
+
+### Phase 2: model and PEFT correctness
+
+1. implement C-RADIO HF loader
+2. implement TorchHub fallback
+3. implement PEFT injection
+4. implement no-text-LoRA guard
+5. implement LoRA grad audit
+
+### Phase 3: baseline training
+
+1. smoke
+2. LP
+3. Stage 1 WSD
+4. EMA
+5. greedy soup
+6. calibration
+
+### Phase 4: controlled 2026 experiments
+
+1. DoRA
+2. GraLoRA
+3. DeLoRA
+4. Schedule-Free AdamW
+5. TIES soup
+6. focal temperature scaling
+7. selective TTA
+
+### Phase 5: deployment/export
+
+1. safetensors export
+2. predictor roundtrip
+3. torch.export experiment
+4. ONNX/TensorRT only if deployment requires it
+
+---
+
+## BM. What To Replace From Earlier Plan
+
+Replace these earlier ideas:
+
+| Earlier plan text | Replace with |
+|---|---|
+| Hydra as canonical config | `jsonargparse + Pydantic v2` |
+| PyTorch 2.7 baseline | Target PyTorch 2.11 after smoke validation |
+| Transformers generic modern range | Transformers v5.5 target after C-RADIO/PEFT roundtrip |
+| PEFT ladder without GraLoRA/DeLoRA | Add GraLoRA and DeLoRA as controlled branches |
+| Soup only greedy/uniform | Add TIES and DARE/TIES after greedy baseline |
+| Calibration only temperature/Platt | Add focal temperature scaling branch |
+| Inference export only safetensors/predictor | Add torch.export and ONNX/TensorRT roadmap |
+| Optional data tooling | Mandatory manifest/hash validation; DVC optional when churn grows |
+
+Do not replace:
+
+- C-RADIOv4-first
+- HF Trainer + PEFT Phase 1
+- no text-side LoRA
+- stage isolation
+- EMA mandatory full runs
+- WSD Stage 1
+- cosine Stage 2
+- selective TTA
+- ROADWork ontology
+- export contract
