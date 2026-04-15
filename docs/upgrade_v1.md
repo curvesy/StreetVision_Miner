@@ -2545,3 +2545,1130 @@ Do not copy into v1:
 - old CLI wiring blindly
 
 Only migrate source logic intentionally.
+
+---
+
+## Final Addendum — Complete 2026 Accuracy And Reliability Layer
+
+This section integrates the remaining items from:
+
+- [improvement.md](/home/sina/projects/driver/docs/improvement.md)
+- [improvment12.md](/home/sina/projects/driver/docs/improvment12.md)
+
+The earlier sections define the clean v1 architecture.
+
+This section defines the ML strategy that the architecture must support.
+
+The goal is not to add every research idea blindly.
+
+The goal is to make v1 capable of:
+
+- reliable C-RADIOv4 training
+- reproducible ablation
+- safe long GPU runs
+- calibrated deployment decisions
+- systematic movement toward the highest possible MCC/Natix reward
+
+### Non-Negotiable Accuracy Principle
+
+The v1 codebase must separate:
+
+- training correctness
+- model recipe selection
+- deployment threshold selection
+- inference acceleration
+
+Do not mix these concerns.
+
+The old repo repeatedly suffered because these concerns were mixed in the same files.
+
+v1 must make invalid training impossible before it tries to be clever.
+
+---
+
+## A. C-RADIOv4 Feature Policy
+
+### Primary model
+
+The first v1 model path is:
+
+- C-RADIOv4-H
+- image-only classifier
+- no text-side LoRA
+- no separate SigLIP2 model in the first migration
+- DINOv3 only after C-RADIOv4 is fully tested
+
+### C-RADIO adaptor policy
+
+C-RADIOv4 has adaptor outputs and internal text-capable components.
+
+For roadwork classification, v1 must treat those carefully.
+
+Required behavior:
+
+- use image features only
+- keep LoRA only on the C-RADIO vision transformer
+- exclude any `.text_model.` module from adapter injection
+- fail if any trainable LoRA parameter lands under text modules
+- keep RADIO/TorchHub/HF backend details behind `models/backbones/cradiov4.py`
+
+### Feature mode to support
+
+v1 must support these feature modes explicitly:
+
+- `siglip_summary`
+- `dinov3_summary_or_pooled`
+- `dual_blend`
+
+The first production candidate should preserve the validated old-repo behavior:
+
+- `dual_blend`
+
+But v1 must make `siglip_summary` an easy ablation because C-RADIOv4 image-level classification signal may be strongest there.
+
+Do not hardcode this decision inside the model class.
+
+Put it in config:
+
+```yaml
+model:
+  name: cradiov4_h
+  feature_mode: dual_blend
+  input_resolution: 512
+```
+
+### Why not migrate SigLIP2 separately first
+
+Do not start v1 with a separate SigLIP2 backbone.
+
+Reason:
+
+- C-RADIOv4 already incorporates SigLIP2 teacher signal
+- separate SigLIP2 migration adds complexity before the C-RADIO path is exhausted
+- the old repo already proved text-side LoRA is not useful for image-only classification
+
+SigLIP2 can return later only as:
+
+- a separate Hydra experiment group
+- a separate backbone implementation
+- no changes to the core pipeline
+
+---
+
+## B. PEFT Strategy For C-RADIOv4
+
+### Day-1 PEFT baseline
+
+The first v1 baseline should be conservative and official-library-first:
+
+```yaml
+peft:
+  method: lora
+  r: 64
+  alpha: 64
+  dropout: 0.05
+  target_modules:
+    - attn.qkv
+    - attn.proj
+    - mlp.fc1
+    - mlp.fc2
+  exclude_modules:
+    - text_model
+  init_lora_weights: pissa_niter_16
+```
+
+Reason:
+
+- this keeps the validated target set
+- this keeps official PEFT behavior
+- this avoids custom adapter research code before v1 correctness is proven
+
+### First serious ablation
+
+After the baseline is valid, run:
+
+```yaml
+peft:
+  method: dora
+  r: 64
+  alpha: 64
+  dropout: 0.05
+  target_modules:
+    - attn.qkv
+    - attn.proj
+    - mlp.fc1
+    - mlp.fc2
+  exclude_modules:
+    - text_model
+  init_lora_weights: pissa_niter_16
+```
+
+Reason:
+
+- DoRA is a stronger PEFT candidate for large vision backbones
+- it is still part of the PEFT ecosystem
+- it keeps the same training pipeline
+
+### What not to make default yet
+
+Do not make these required on day one:
+
+- custom LoRAM implementation
+- RefLoRA
+- GraLoRA
+- GoRA
+- AuroRA
+- RandLoRA
+- DeLoRA
+
+They are allowed as future research branches only if:
+
+- official PEFT support exists in the installed version
+- the baseline and DoRA runs are already valid
+- the added method does not bypass the v1 PEFT guardrails
+
+### PEFT preflight gates
+
+Before training, v1 must fail hard if:
+
+- LoRA trainable tensor count is zero
+- optimizer LoRA parameter count is zero
+- any trainable LoRA tensor is under `.text_model.`
+- no valid C-RADIO vision stem hook is registered when gradient checkpointing is active
+- `torch_compile=True` is requested for C-RADIO PEFT without an explicit override
+
+These checks belong in:
+
+- `train/guards.py`
+- `models/adapters/peft_apply.py`
+
+They do not belong in the CLI.
+
+---
+
+## C. LoRA Initialization Policy
+
+### Default
+
+Use official PEFT initialization first:
+
+- `pissa_niter_16`
+
+Reason:
+
+- it is practical
+- it avoids a long EVA preprocessing step during early v1 runs
+- it is not custom code
+- it already fits the current C-RADIO workflow
+
+### Final ceiling run
+
+Use EVA only after the recipe is selected:
+
+```yaml
+peft:
+  init_lora_weights: eva
+```
+
+EVA should not be used for every exploratory run because it adds setup time and makes quick comparisons slower.
+
+### Research-only init branch
+
+If PEFT exposes newer initialization methods in the installed version, v1 may add config-only branches for them.
+
+Rule:
+
+- no custom LoRA initialization becomes the production default until it is supported by the library or isolated behind tests
+
+This respects the user's requirement:
+
+- use modern methods
+- do not turn the repo into fragile custom research code
+
+---
+
+## D. Scheduler And Optimizer Policy
+
+### Stage scheduler policy
+
+Use:
+
+- LP: constant LR
+- Stage 1 PEFT: WSD
+- Stage 2 partial unfreeze: cosine unless a WSD partial-unfreeze ablation proves better
+
+Reason:
+
+- LP is short head warmup
+- Stage 1 adapter training benefits from a stable phase
+- Stage 2 activates backbone parameters and needs smooth decay
+
+### WSD spec
+
+```yaml
+train:
+  scheduler: wsd
+  warmup_ratio: 0.05
+  stable_ratio: 0.80
+  cooldown_ratio: 0.15
+  cooldown_shape: cosine
+  min_lr_ratio: 0.01
+  adam_beta2: 0.999
+```
+
+### Short grid optimizer policy
+
+For short 5-10 epoch LR grids:
+
+```yaml
+optimizer:
+  adam_beta2: 0.95
+```
+
+Reason:
+
+- short runs need second-moment estimates to adapt faster
+
+### Full WSD optimizer policy
+
+For full WSD runs:
+
+```yaml
+optimizer:
+  adam_beta2: 0.999
+```
+
+Do not accidentally inherit `0.95` from grid configs into full WSD runs.
+
+### Optional advanced WSD cooldown policy
+
+If v1 implements cooldown-specific optimizer mutation, add:
+
+```yaml
+train:
+  cooldown_beta2: 0.98
+```
+
+But do not add this until the scheduler module can test it cleanly.
+
+Reason:
+
+- changing AdamW betas mid-run is more complex than choosing one beta for the whole run
+- it must be explicit, tested, and logged
+
+### LLRD policy
+
+For partial unfreeze:
+
+```yaml
+partial:
+  use_llrd: true
+  llrd_decay: 0.92
+  unfreeze_last_n_blocks: 4
+```
+
+Do not use an aggressive decay like `0.85` by default.
+
+Reason:
+
+- large ViTs need meaningful but small LR in lower unfrozen layers
+- too-aggressive LLRD makes most unfrozen parameters effectively inert
+
+---
+
+## E. Stage Ladder Hyperparameters
+
+The first complete C-RADIOv4 v1 run should use this ladder.
+
+### Stage 0: smoke
+
+Purpose:
+
+- prove build
+- prove forward pass
+- prove PEFT injection
+- prove optimizer groups
+- prove first backward
+
+Policy:
+
+```yaml
+smoke:
+  max_steps: 20
+  require_lora_gradients: true
+  require_optimizer_lora_group: true
+  require_no_text_lora: true
+```
+
+Smoke is not a quality run.
+
+It is a correctness gate.
+
+### Stage LP: linear probe warmup
+
+Purpose:
+
+- train classifier head and branch gate
+- stabilize logits before PEFT
+
+Policy:
+
+```yaml
+lp:
+  enabled: true
+  epochs: 3
+  lr: 1.0e-3
+  weight_decay: 0.01
+  scheduler: constant
+  output_dir: runs/${run.name}/lp
+```
+
+LP must have its own output directory.
+
+Stage 1 must never resume from LP checkpoints.
+
+### Stage 1: PEFT
+
+Purpose:
+
+- train LoRA/DoRA adapters and head
+
+Policy:
+
+```yaml
+stage1:
+  epochs: 60
+  lr_lora: 1.5e-4
+  lr_head_multiplier: 3.0
+  scheduler: wsd
+  gradient_checkpointing: true
+  checkpointing_use_reentrant: false
+  torch_compile: false
+```
+
+### Stage 2: partial unfreeze
+
+Purpose:
+
+- improve ceiling after adapter convergence
+
+Policy:
+
+```yaml
+stage2:
+  enabled: true
+  epochs: 15
+  lr: 2.0e-5
+  scheduler: cosine
+  unfreeze_last_n_blocks: 4
+  use_llrd: true
+  llrd_decay: 0.92
+```
+
+The name `lpft_wsd` means:
+
+- Stage 1 uses WSD
+- Stage 2 uses cosine by default
+
+Document this in the config.
+
+---
+
+## F. Loss, Class Imbalance, And Label Policy
+
+### Default loss
+
+Keep ASL as the default:
+
+```yaml
+loss:
+  name: asl
+  gamma_neg: 4
+  gamma_pos: 0
+  clip: 0.05
+```
+
+Reason:
+
+- roadwork classification is imbalanced
+- false positives and false negatives are not equally painful
+- ASL is already aligned with the old repo
+
+### Label smoothing
+
+Use label smoothing only as an ablation:
+
+```yaml
+loss:
+  label_smoothing: 0.05
+```
+
+Do not make it mandatory for all runs.
+
+Reason:
+
+- it can help calibration and overconfidence
+- it can also hurt precision on hard boundary cases
+
+### Threshold policy
+
+Never deploy threshold `0.5` just because it is default.
+
+Threshold is an artifact:
+
+```text
+runs/<run>/calibration/threshold.json
+```
+
+Optimize it on `val_calib`, not `val_model`.
+
+Primary objective:
+
+- Natix reward if deployment cost is known
+
+Secondary objective:
+
+- MCC
+
+---
+
+## G. Augmentation Policy
+
+### Training augmentations
+
+Use stage-specific augmentation.
+
+LP:
+
+- resize/crop only
+- no heavy augmentation
+
+Stage 1:
+
+- safe color jitter
+- mild blur/noise
+- horizontal flip if label-preserving
+- random resized crop within safe bounds
+
+Stage 2:
+
+- reduce augmentation strength
+- avoid heavy CutMix/MixUp late in training
+
+### CutMix policy
+
+CutMix is optional, not default.
+
+If used:
+
+- Stage 1 only
+- first half of training only
+- disabled for LP
+- disabled for Stage 2
+
+Reason:
+
+- CutMix can improve robustness
+- but it can damage binary scene-label semantics if roadwork evidence is localized
+
+### Normalization policy
+
+C-RADIO preprocessing must follow the official model preprocessor.
+
+Do not apply generic ImageNet normalization unless the official C-RADIO preprocessor requires it.
+
+This belongs in:
+
+- `data/transforms.py`
+- `models/backbones/radio_common.py`
+
+---
+
+## H. EMA Policy
+
+v1 should support EMA, but it does not need to be mandatory in the first scaffold.
+
+When enabled:
+
+```yaml
+ema:
+  enabled: true
+  decay: 0.9998
+  update_every_steps: 1
+  evaluate_ema: true
+  soup_from_ema: true
+```
+
+Rules:
+
+- raw model is used for gradient updates
+- EMA model is used for eval
+- EMA checkpoints are used for soup candidates
+
+Implementation files:
+
+- `train/ema.py`
+- `train/callbacks.py`
+
+Do not mix EMA logic into `pipeline.py`.
+
+---
+
+## I. Model Soup Policy
+
+### Default soup
+
+Use greedy soup, not uniform soup, for final candidates.
+
+Algorithm:
+
+1. rank candidates by validation objective
+2. start from best candidate
+3. average in next candidate
+4. evaluate candidate soup
+5. keep only if objective improves
+6. repeat
+
+### Objective
+
+Primary:
+
+- Natix reward if deployment objective is known
+
+Fallback:
+
+- MCC
+
+Do not optimize soup by accuracy alone.
+
+### Candidate count
+
+Default:
+
+```yaml
+soup:
+  top_k: 8
+  candidate_source: ema_checkpoints
+```
+
+### Artifact rule
+
+Artifact discovery belongs in:
+
+- `train/artifacts.py`
+
+Soup algorithm belongs in:
+
+- `train/stages/soup.py`
+
+The soup stage receives explicit checkpoint paths.
+
+It must not scan random folders on its own.
+
+---
+
+## J. Calibration Policy
+
+Calibration is a required stage before final test evaluation.
+
+### Split usage
+
+Use:
+
+- `val_model` for model selection
+- `val_calib` for threshold and calibration
+- `test` only once for final reporting
+
+### Primary method
+
+Start with temperature scaling:
+
+```yaml
+calibration:
+  method: temperature
+  optimize_on: val_calib
+  metric: nll
+```
+
+### Threshold selection
+
+After temperature scaling:
+
+```yaml
+threshold:
+  objective: natix_reward
+  fallback_objective: mcc
+```
+
+Save:
+
+- temperature
+- threshold
+- objective value
+- confusion matrix at threshold
+- calibration metrics
+
+Files:
+
+- `train/stages/calibrate.py`
+- `metrics/calibration.py`
+- `infer/predictor.py`
+
+Predictor must load and apply calibration.
+
+---
+
+## K. TTA Policy
+
+TTA is for final inference and final evaluation only.
+
+Do not use TTA inside training eval loops by default.
+
+Default final TTA:
+
+```yaml
+tta:
+  enabled: true
+  views:
+    - identity
+    - horizontal_flip
+    - resize_crop_384
+    - resize_crop_512
+  aggregate: mean_logits
+  uncertainty_skip:
+    enabled: true
+    confidence_threshold: 0.95
+```
+
+Rules:
+
+- average logits, not probabilities
+- apply sigmoid after aggregation
+- skip extra views when identity prediction is very confident
+
+Files:
+
+- `infer/tta.py`
+- `infer/predictor.py`
+
+---
+
+## L. Ensemble Policy
+
+Do not start v1 with a multi-backbone ensemble.
+
+First exhaust:
+
+- C-RADIOv4 baseline
+- C-RADIOv4 DoRA
+- C-RADIOv4 Stage 2
+- C-RADIOv4 soup
+- C-RADIOv4 calibration
+- C-RADIOv4 TTA
+
+Add DINOv3 later only if:
+
+- C-RADIOv4 plateaus below target
+- error mining shows complementary failure modes
+- compute budget allows clean ensemble validation
+
+When ensemble is added:
+
+- fit weights on `val_calib`
+- do not hand-tune ensemble weights
+- average logits, not probabilities
+
+Files:
+
+- `infer/ensemble.py`
+- `train/stages/ensemble_calibrate.py`
+
+---
+
+## M. Hard Example Mining Workflow
+
+Hard mining is required after Stage 1.
+
+### Trigger
+
+Run after:
+
+- Stage 1 best checkpoint
+- Stage 1 soup
+
+### Output
+
+Create:
+
+```text
+runs/<run>/analysis/hard_examples.csv
+runs/<run>/analysis/hard_false_positives/
+runs/<run>/analysis/hard_false_negatives/
+```
+
+### What to inspect
+
+False positives:
+
+- construction signs but no active work
+- parked construction vehicles
+- cones on shoulder only
+- road markings that look like barriers
+- urban clutter
+
+False negatives:
+
+- small distant crews
+- night roadwork
+- partial lane closure
+- occluded equipment
+- weak signage
+
+### Use
+
+Hard examples drive:
+
+- data cleaning
+- targeted augmentation
+- active learning
+- threshold policy
+
+They do not automatically change the model recipe.
+
+Files:
+
+- `analysis/error_mining.py`
+- `analysis/report.py`
+
+---
+
+## N. Runtime And Acceleration Policy
+
+### PyTorch
+
+Target current PyTorch 2.7+ behavior in v1.
+
+### `torch.compile`
+
+Default:
+
+```yaml
+runtime:
+  torch_compile: false
+```
+
+Reason:
+
+- old repo saw C-RADIO + PEFT + Inductor failures
+- correctness matters more than theoretical speed
+
+Allow `torch_compile` only behind an explicit experiment:
+
+```yaml
+runtime:
+  torch_compile: true
+  compile_mode: reduce-overhead
+  require_compile_success: true
+```
+
+No silent Dynamo suppression.
+
+### Flash/Flex attention
+
+Do not hardcode FlashAttention behavior into v1 core logic.
+
+Use backend defaults unless a benchmark proves a faster path is safe.
+
+Acceleration belongs in:
+
+- `runtime/precision.py`
+- `runtime/attention.py`
+
+not in model classes or stage code.
+
+---
+
+## O. Transformers And PEFT Compatibility Policy
+
+v1 should support modern Transformers/PEFT, but it must not assume that C-RADIO TorchHub behaves like a normal Transformers model.
+
+Rules:
+
+- isolate HF Trainer compatibility in `train/trainer.py`
+- isolate PEFT checkpoint IO in `models/adapters/peft_io.py`
+- validate PEFT checkpoint format explicitly
+- support `adapter_model.safetensors`
+- support `adapter_config.json`
+- never assume `pytorch_model.bin` is the only valid format
+
+Add a compatibility test:
+
+```text
+tests/integration/test_peft_checkpoint_roundtrip.py
+```
+
+---
+
+## P. Artifact And Resume Policy
+
+Each stage has its own directory:
+
+```text
+runs/<run>/
+  smoke/
+  lp/
+  stage1/
+  stage1_soup/
+  stage2/
+  stage2_soup/
+  calibration/
+  export/
+  analysis/
+```
+
+Rules:
+
+- Stage 1 never scans LP checkpoints
+- Stage 2 never scans Stage 1 checkpoints unless passed explicitly as initialization
+- evaluate never silently falls back from Stage 2 artifact to Stage 1 artifact if Stage 2 sentinel exists
+- corrupted checkpoints are skipped or fail loudly
+- stage sentinels are authoritative
+
+Checkpoint validation requires:
+
+- `trainer_state.json` for resume checkpoints
+- optimizer state for true resume
+- PEFT weights and config for PEFT checkpoints
+- file-size sanity checks for safetensors/bin files
+
+Files:
+
+- `train/artifacts.py`
+- `train/checkpointing.py`
+- `train/sentinels.py`
+
+---
+
+## Q. Concrete v1 Config Files To Add
+
+Add:
+
+```text
+conf/
+  config.yaml
+  model/
+    cradiov4_h.yaml
+  data/
+    roadwork.yaml
+  peft/
+    lora_r64_all_linear.yaml
+    dora_r64_all_linear.yaml
+    lora_r32_attn.yaml
+  train/
+    smoke.yaml
+    lpft_wsd.yaml
+    partial_cosine.yaml
+  loss/
+    asl.yaml
+  soup/
+    greedy_top8.yaml
+  calibration/
+    temperature_natix.yaml
+  inference/
+    tta_light.yaml
+    no_tta.yaml
+  runtime/
+    gpu_safe.yaml
+    compile_experimental.yaml
+```
+
+The first production candidate command should resolve to one composed config, not a Python experiment factory.
+
+Example:
+
+```bash
+uv run roadwork-train experiment=cradiov4h_lpft_wsd
+```
+
+---
+
+## R. Concrete v1 Source Files To Add
+
+Add these beyond the base architecture tree:
+
+```text
+src/roadwork_classifier_v1/
+  runtime/
+    precision.py
+    attention.py
+    seed.py
+  metrics/
+    binary.py
+    natix.py
+    calibration.py
+  analysis/
+    error_mining.py
+    report.py
+  train/
+    ema.py
+    sentinels.py
+  infer/
+    tta.py
+    ensemble.py
+```
+
+These files exist because the old repo mixed these concerns into oversized modules.
+
+---
+
+## S. First C-RADIOv4 Experiment Sequence
+
+Do not run eight random things first.
+
+Run a staged decision sequence.
+
+### Run 1: correctness and baseline
+
+```text
+cradiov4h_lora_r64_all_linear_lpft_wsd
+```
+
+Purpose:
+
+- prove v1 path
+- establish baseline
+- compare to old repo
+
+Required pass conditions:
+
+- no text LoRA
+- LoRA optimizer group nonzero
+- LoRA gradient audit passes
+- Stage directories isolated
+- calibration artifact exists
+- final report includes MCC, Natix reward, AUROC, threshold, confusion matrix
+
+### Run 2: DoRA comparison
+
+```text
+cradiov4h_dora_r64_all_linear_lpft_wsd
+```
+
+Purpose:
+
+- test whether DoRA improves C-RADIOv4 on this dataset
+
+Pick DoRA only if:
+
+- MCC improves
+- Natix reward improves
+- calibration does not worsen badly
+
+### Run 3: smaller adapter efficiency
+
+```text
+cradiov4h_lora_r32_attn_lpft_wsd
+```
+
+Purpose:
+
+- test if cheaper adapter is close enough
+
+Keep it only if:
+
+- score is within tolerance
+- training is significantly faster or more stable
+
+### Run 4: feature-mode ablation
+
+```text
+cradiov4h_lora_r64_siglip_summary_lpft_wsd
+```
+
+Purpose:
+
+- test whether image-level summary feature beats dual blend
+
+### Run 5: Stage 2 ablation
+
+```text
+cradiov4h_best_recipe_stage2_last4_cosine
+```
+
+Purpose:
+
+- test whether partial unfreeze improves ceiling
+
+### Run 6: final ceiling
+
+```text
+cradiov4h_best_recipe_eva_stage2_soup_calibrated_tta
+```
+
+Purpose:
+
+- final best candidate after recipe selection
+
+This is the only run that should pay for EVA init and full final evaluation.
+
+---
+
+## T. Accuracy Target Reality
+
+The repo can be engineered for a 99% target.
+
+The plan cannot guarantee 99%.
+
+99% depends on:
+
+- label quality
+- train/test domain overlap
+- hard negatives
+- dataset size
+- decision threshold
+- production distribution
+
+The v1 plan is designed to answer this professionally:
+
+1. make training valid
+2. make artifacts trustworthy
+3. measure the right objective
+4. inspect hard failures
+5. improve data where model-only changes plateau
+6. only then add ensemble complexity
+
+If C-RADIOv4 stalls below target, the next improvement is probably not another code trick.
+
+It is likely:
+
+- hard-negative data collection
+- label cleanup
+- temporal/video context if available
+- production-specific calibration
+
+---
+
+## U. Final Migration Acceptance Checklist
+
+v1 is not ready until all of this is true:
+
+1. `uv sync` installs the project from lockfile
+2. `ruff check` passes
+3. `pytest` passes unit tests
+4. Hydra resolves the C-RADIOv4 experiment
+5. Pydantic rejects invalid configs
+6. smoke run performs one backward pass and verifies LoRA gradients
+7. LP writes only to `runs/<run>/lp`
+8. Stage 1 writes only to `runs/<run>/stage1`
+9. Stage 1 cannot resume from LP checkpoints
+10. Stage 2 cannot silently fall back to Stage 1 artifacts
+11. PEFT checkpoint roundtrip works with safetensors
+12. predictor loads exported artifact without importing Trainer
+13. calibration artifact is required for deployment predictor
+14. C-RADIOv4 preprocessing is centralized
+15. text-side LoRA is impossible unless explicitly allowed by config and tests
+16. no core Python file exceeds ~250 lines without a written reason
+17. all model choices are Hydra config choices, not Python factory edits
+18. final report writes metrics, threshold, confusion matrix, and run manifest
+
+This is the complete target for a professional v1 rewrite.
