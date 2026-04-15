@@ -3672,3 +3672,1254 @@ v1 is not ready until all of this is true:
 18. final report writes metrics, threshold, confusion matrix, and run manifest
 
 This is the complete target for a professional v1 rewrite.
+
+---
+
+## Addendum v2 — Aggressive 2026 Accuracy-System Upgrade
+
+This section integrates the remaining requirements from:
+
+- [improveent14.md](/home/sina/projects/driver/docs/improveent14.md)
+
+The previous addendum made v1 a strong architecture and training plan.
+
+This addendum makes it a stronger **decision-system plan**:
+
+- model
+- confidence
+- data cleaning
+- domain buckets
+- evidence pathways
+- resolution strategy
+- method promotion rules
+
+The key change is this:
+
+v1 should not be only a cleaner binary classifier.
+
+v1 should become a C-RADIOv4-based roadwork decision system.
+
+---
+
+## V. Hard Defaults That Replace Soft Options
+
+Some items were previously written as optional support.
+
+For the max-accuracy path, the plan should be stricter.
+
+### Full-run defaults
+
+For full C-RADIOv4 runs, these are defaults:
+
+1. EMA enabled
+2. Stage 1 WSD
+3. Stage 2 cosine unless WSD partial-unfreeze ablation wins
+4. greedy soup from EMA checkpoints
+5. temperature scaling required
+6. threshold optimized on `val_calib`
+7. hard-example mining after Stage 1
+8. no text-side LoRA
+9. no naive always-on TTA
+10. no method promotion without validation and calibration evidence
+
+### Debug-only exceptions
+
+These can be disabled only for smoke/debug:
+
+- EMA
+- soup
+- calibration
+- hard mining
+
+If a run disables them, it is not a final candidate.
+
+---
+
+## W. PEFT Method Ladder
+
+The plan must not describe PEFT as one generic bucket.
+
+Use a ladder.
+
+### Tier 0: compatibility baseline
+
+Purpose:
+
+- prove v1 path
+- compare with old repo
+- preserve official PEFT behavior
+
+Methods:
+
+- official LoRA
+- official DoRA
+
+Config names:
+
+```text
+peft/lora_r64_all_linear_pissa.yaml
+peft/dora_r64_all_linear_pissa.yaml
+```
+
+### Tier 1: required serious branch
+
+Purpose:
+
+- test magnitude-aware initialization without changing the entire training system
+
+Methods:
+
+- LoRAM-init LoRA if implemented safely
+- library-supported magnitude-aware initialization if PEFT exposes it
+
+Config name:
+
+```text
+peft/lora_r64_all_linear_loram.yaml
+```
+
+Rule:
+
+- LoRAM is a required experiment branch
+- LoRAM is not the only production default until it beats the official baseline under the promotion rules
+
+This keeps the plan aggressive without turning day-one v1 into fragile custom research code.
+
+### Tier 2: high-upside PEFT branch
+
+Purpose:
+
+- test whether nonlinear adapter variants break the low-rank ceiling
+
+Methods:
+
+- AuroRA if available in the installed PEFT stack or implemented as isolated experimental adapter code
+
+Config name:
+
+```text
+peft/aurora_r32_or_r64_all_linear.yaml
+```
+
+Rule:
+
+- AuroRA is a max-accuracy experiment
+- it cannot replace DoRA/LoRA until it passes promotion rules
+
+### Tier 3: future structured PEFT
+
+Allowed later:
+
+- RefLoRA
+- OLoRA
+- GraLoRA
+- GoRA
+- RandLoRA
+- DeLoRA
+- collaborative/granular low-rank variants
+
+Rules:
+
+- add only one new PEFT family per experiment cycle
+- keep the same data split and same evaluation protocol
+- require a clean checkpoint roundtrip test before renting GPU time
+
+### FlyLoRA future note
+
+FlyLoRA belongs only in the future multi-backbone phase.
+
+Use case:
+
+- C-RADIOv4 plus DINOv3 ensemble/adapter merging
+
+Do not add FlyLoRA to the first C-RADIOv4-only migration.
+
+If added later:
+
+- isolate it in `models/adapters/flylora.py`
+- make it config-selected
+- test it against standard LoRA/DoRA using the same promotion rules
+
+---
+
+## X. Method Promotion Rules
+
+The plan must avoid becoming a paper museum.
+
+Every new method starts as an experiment.
+
+It becomes the new default only if all promotion gates pass.
+
+### Required gates
+
+A method can replace the current default only if:
+
+1. it improves `val_model` MCC
+2. it improves or preserves Natix reward
+3. it does not worsen ECE beyond the accepted calibration gate
+4. it survives final `test` evaluation
+5. it does not introduce checkpoint/load fragility
+6. it does not require unacceptable extra GPU time
+7. it does not increase false positives in a deployment-cost-dangerous way
+
+### Tie-breakers
+
+If two methods are close:
+
+1. prefer better Natix reward
+2. prefer better calibrated confidence
+3. prefer lower inference latency
+4. prefer simpler official-library implementation
+5. prefer lower GPU cost
+
+### Required promotion artifact
+
+Every promoted method must write:
+
+```text
+runs/<run>/promotion_report.json
+```
+
+The report must include:
+
+- old default run id
+- candidate run id
+- metric deltas
+- calibration deltas
+- threshold deltas
+- confusion matrices
+- GPU hours
+- final decision
+
+---
+
+## Y. WSD-S And Branchable Cooldown Doctrine
+
+WSD is not just a scheduler name.
+
+It changes how v1 should collect candidates and spend GPU time.
+
+### Standard WSD
+
+Default Stage 1:
+
+```yaml
+train:
+  scheduler: wsd
+  warmup_ratio: 0.05
+  stable_ratio: 0.80
+  cooldown_ratio: 0.15
+  cooldown_shape: cosine
+  min_lr_ratio: 0.01
+```
+
+### WSD-S branch mode
+
+WSD-S is a planned advanced mode:
+
+```yaml
+train:
+  scheduler: wsd_s
+  stable_checkpoint_interval_epochs: 5
+  branch_cooldowns:
+    - name: cooldown_short
+      cooldown_ratio: 0.10
+    - name: cooldown_default
+      cooldown_ratio: 0.15
+    - name: cooldown_long
+      cooldown_ratio: 0.25
+```
+
+Purpose:
+
+- train once through the stable phase
+- save stable-phase checkpoints
+- fork multiple cooldown endings
+- collect soup candidates without rerunning the whole training budget
+
+### Candidate harvesting
+
+Candidate checkpoints for soup should come from:
+
+- late stable phase
+- cooldown phase
+- EMA weights
+
+Do not assume the best checkpoint appears before cooldown.
+
+Cooldown is an optimization phase, not cleanup.
+
+### Implementation ownership
+
+Files:
+
+- `train/schedulers.py`
+- `train/checkpointing.py`
+- `train/stages/stage1_peft.py`
+
+Rules:
+
+- scheduler owns LR factors
+- checkpointing owns stable-phase candidate discovery
+- soup receives candidate paths explicitly
+
+---
+
+## Z. EMA Is Mandatory For Full Runs
+
+EMA is no longer just supported.
+
+For full candidate runs, EMA is mandatory.
+
+### Required config
+
+```yaml
+ema:
+  enabled: true
+  decay: 0.9998
+  update_every_steps: 1
+  evaluate_ema: true
+  checkpoint_ema: true
+  soup_from_ema: true
+```
+
+### Stage behavior
+
+LP:
+
+- EMA optional
+- normally disabled
+
+Stage 1:
+
+- EMA required for full runs
+- validation uses EMA weights
+- soup candidates use EMA weights
+
+Stage 2:
+
+- EMA required for full runs
+- final exported model should come from EMA/soup path unless raw model wins by promotion rules
+
+### Debug exception
+
+Smoke/debug may set:
+
+```yaml
+ema:
+  enabled: false
+```
+
+But such runs are not final candidates.
+
+---
+
+## AA. Required C-RADIOv4 Feature Ablation Pair
+
+The plan must not choose C-RADIO feature mode by taste.
+
+It must require a pairwise ablation.
+
+### Required pair
+
+Run both:
+
+```text
+cradiov4h_dual_blend_lora_or_dora_lpft_wsd
+cradiov4h_siglip_summary_lora_or_dora_lpft_wsd
+```
+
+### Selection metric
+
+Pick by:
+
+1. Natix reward
+2. MCC
+3. ECE
+4. false-positive cost
+5. inference latency
+
+### Why this matters
+
+`dual_blend` preserves validated old-repo behavior.
+
+`siglip_summary` may be stronger for scene-level binary classification.
+
+C-RADIOv4 is a multi-capability encoder.
+
+The plan must use evidence, not preference.
+
+---
+
+## AB. Encoder Consumers And Evidence Lane
+
+C-RADIOv4 should not be treated only as a feature vector provider.
+
+v1 should define multiple consumers of the same encoder.
+
+### Consumer 1: primary scene classifier
+
+Purpose:
+
+- roadwork / non-roadwork prediction
+
+Input:
+
+- summary features
+- optional dual summary blend
+
+Output:
+
+- logit
+- calibrated probability
+- threshold decision
+
+### Consumer 2: feature export for mining
+
+Purpose:
+
+- retrieval
+- clustering
+- duplicate detection
+- hard-example organization
+
+Output:
+
+```text
+runs/<run>/features/train.safetensors
+runs/<run>/features/val_model.safetensors
+runs/<run>/features/val_calib.safetensors
+```
+
+### Consumer 3: dense-feature evidence lane
+
+Purpose:
+
+- future borderline-case analysis
+- local cue discovery
+- ROI-style rescue logic
+
+This is not the first production model.
+
+It is an architectural lane that must be reserved.
+
+Files:
+
+- `models/backbones/cradiov4.py`
+- `models/backbones/radio_common.py`
+- `analysis/evidence_mining.py`
+- `infer/evidence.py`
+
+### Rule
+
+The first v1 classifier can ignore dense features for prediction.
+
+But the architecture must not make dense features impossible to use later.
+
+---
+
+## AC. Resolution And Cue-Preservation Doctrine
+
+Resolution is a strategic axis for roadwork.
+
+It is not just an image-size hyperparameter.
+
+Roadwork cues are often:
+
+- small
+- peripheral
+- sparse
+- partially occluded
+- off-center
+- visible only through signs, cones, barriers, or equipment fragments
+
+### Training resolution ladder
+
+Required configs:
+
+```text
+model/cradiov4_h_512.yaml
+model/cradiov4_h_768.yaml
+model/cradiov4_h_vitdet_highres.yaml
+```
+
+Initial default:
+
+```yaml
+model:
+  input_resolution: 512
+```
+
+High-resolution branch:
+
+```yaml
+model:
+  input_resolution: 768
+  high_resolution_mode: true
+```
+
+ViTDet-style branch if supported:
+
+```yaml
+model:
+  high_resolution_mode: vitdet
+```
+
+### Crop policy
+
+Do not use preprocessing that over-centers road texture and discards shoulders/signage.
+
+Required behavior:
+
+- preserve aspect ratio where possible
+- avoid aggressive center crop as the only path
+- support letterbox or resize-shorter-side modes
+- log the final crop/resize policy in the run manifest
+
+### When to use high resolution
+
+Use high-resolution runs when:
+
+- false negatives contain small distant work zones
+- hard examples are edge-of-frame
+- signs/cones are being lost after resize
+- standard 512 run plateaus below target
+
+Do not use high resolution blindly if:
+
+- GPU memory forces unstable batch size
+- throughput prevents sufficient ablations
+- no evidence shows small-cue failure
+
+---
+
+## AD. Confidence Policy
+
+Confidence is part of accuracy.
+
+It is not a deployment afterthought.
+
+### Required outputs
+
+Every final predictor returns:
+
+- raw logit
+- calibrated probability
+- thresholded decision
+- uncertainty bucket
+- optional review flag
+
+### Calibration order
+
+For single model:
+
+1. produce logits
+2. temperature scale logits
+3. choose threshold on `val_calib`
+4. evaluate thresholded decision
+
+For ensemble:
+
+1. collect model logits
+2. fuse logits
+3. temperature scale fused logits
+4. choose threshold on `val_calib`
+5. evaluate thresholded decision
+
+Never average post-sigmoid probabilities as the primary ensemble method.
+
+### ECE gate
+
+Temperature scaling must optimize:
+
+```yaml
+calibration:
+  temperature_bounds: [0.5, 5.0]
+  optimizer: lbfgs
+  max_steps: 20
+  acceptance_ece: 0.05
+```
+
+If ECE remains above `0.05`, run:
+
+- Platt scaling
+- adaptive temperature scaling
+- instance-wise calibration branch
+
+### Instance-wise calibration branch
+
+Add later if global temperature scaling fails:
+
+```text
+calibration/instance_temperature.py
+```
+
+Rule:
+
+- instance-wise calibration is not day-one default
+- it becomes eligible only if ECE remains high after global calibration
+
+---
+
+## AE. Selective TTA Policy
+
+TTA can help.
+
+Naive TTA can hurt.
+
+v1 must treat TTA as selective uncertainty rescue, not a blanket default.
+
+### Required TTA views
+
+Default final TTA candidate:
+
+```yaml
+tta:
+  enabled: true
+  mode: selective
+  aggregate: mean_logits
+  confidence_skip: 0.95
+  views:
+    - name: identity_518
+      resolution: 518
+      transform: identity
+    - name: hflip_518
+      resolution: 518
+      transform: horizontal_flip
+    - name: identity_384
+      resolution: 384
+      transform: identity
+    - name: identity_256
+      resolution: 256
+      transform: identity
+```
+
+### Evaluation order
+
+1. run `identity_518`
+2. if calibrated confidence is above `0.95`, stop
+3. otherwise run remaining views
+4. average logits
+5. apply calibration
+6. apply threshold
+
+### Rules
+
+- original image view is always included
+- aggregate logits, not probabilities
+- no heavy geometric transforms
+- no TTA in normal training eval
+- compare TTA vs no-TTA before promotion
+
+### Promotion gate
+
+TTA is enabled in final deployment only if:
+
+- MCC improves or Natix reward improves
+- ECE does not worsen
+- latency remains acceptable
+
+---
+
+## AF. Exact Hard-Mining Review Loop
+
+Hard mining must be operational, not vague.
+
+### Trigger
+
+Run after:
+
+- Stage 1 best
+- Stage 1 soup
+- final candidate before test
+
+### Selection rule
+
+Collect:
+
+```text
+abs(logit) < 0.5
+```
+
+Also collect:
+
+- high-confidence false positives
+- high-confidence false negatives
+
+### Review size
+
+Default:
+
+```yaml
+hard_mining:
+  uncertain_top_k: 300
+  false_positive_top_k: 100
+  false_negative_top_k: 100
+```
+
+### Review decisions
+
+Each sample receives one action:
+
+- `label_ok_hard`: keep label, optionally oversample
+- `label_error_fix`: correct label
+- `ambiguous_exclude`: remove from training, keep in audit
+- `needs_context`: requires adjacent frames or metadata
+- `domain_bucket_new`: add/update failure bucket
+
+### Outputs
+
+```text
+runs/<run>/analysis/hard_examples.csv
+runs/<run>/analysis/relabel_queue.csv
+runs/<run>/analysis/failure_buckets.json
+runs/<run>/analysis/fiftyone_export/
+```
+
+### Optional FiftyOne workflow
+
+If FiftyOne is installed:
+
+- export top uncertain and high-confidence mistakes
+- tag by failure bucket
+- save reviewed labels/actions back to CSV
+
+FiftyOne is optional tooling.
+
+The CSV workflow is mandatory.
+
+---
+
+## AG. Active Label Cleaning Workflow
+
+Hard mining finds difficult samples.
+
+Label cleaning decides whether the dataset is wrong.
+
+Both are required.
+
+### Review budget
+
+Default per major run:
+
+```yaml
+label_cleaning:
+  review_budget: 500
+```
+
+Composition:
+
+- 300 uncertain examples
+- 100 high-confidence false positives
+- 100 high-confidence false negatives
+
+### Label-noise criteria
+
+Mark likely label error when:
+
+- model is highly confident
+- similar nearest-neighbor examples disagree with the label
+- visual evidence contradicts label definition
+- adjacent frames contradict isolated label
+- multiple reviewers disagree with original label
+
+### Hard-sample criteria
+
+Mark valid hard sample when:
+
+- label is correct but evidence is small
+- weather/night/glare makes it difficult
+- work zone is partial or peripheral
+- signage/equipment is visible but weak
+
+### Protection rule
+
+Do not delete minority-style true positives just because they are hard.
+
+Ambiguous positives should be reviewed with stricter care than easy negatives.
+
+### Dataset versioning
+
+Every label-cleaning round creates:
+
+```text
+data/versions/<dataset_version>/changes.csv
+data/versions/<dataset_version>/manifest.json
+```
+
+The run manifest must record the dataset version.
+
+---
+
+## AH. ROADWork Domain Ontology
+
+v1 must stop treating all mistakes as the same.
+
+Use named roadwork buckets.
+
+### Positive evidence buckets
+
+- workers visible
+- heavy machinery visible
+- lane closure
+- cones/barrels with active work context
+- arrow board / temporary traffic control
+- road repair surface evidence
+- construction vehicle interacting with lane
+- edge-of-frame work zone
+- night/adverse-weather work zone
+
+### Negative / false-positive-risk buckets
+
+- signage only with no active work
+- cones/barrels stored on roadside
+- parked construction vehicle with no active work
+- ordinary road markings
+- non-roadwork urban clutter
+- shoulder objects unrelated to roadwork
+- temporary-looking signs for non-construction events
+
+### Ambiguous buckets
+
+- transient setup
+- workers arriving or leaving
+- partial setup with no clear activity
+- blocked/occluded machinery
+- sequence-inconsistent frame
+- far-distance weak cue
+
+### Required reporting
+
+Final report must include metrics by bucket when bucket labels exist:
+
+```text
+runs/<run>/reports/bucket_metrics.json
+```
+
+If bucket labels do not exist yet:
+
+- hard mining must create the first bucket registry
+
+---
+
+## AI. Sequence-Aware And Temporal Policy
+
+If dashcam sequences or neighboring frames are available, v1 must use them for data governance first.
+
+Do not immediately build a video model.
+
+### Temporal propagation rule
+
+Allowed:
+
+- propagate labels to nearby frames only when same sequence id is known
+- use `±2` adjacent frames as candidate propagation window
+- require GPS/time continuity if metadata exists
+- require low scene change if visual hashes/features exist
+
+Blocked:
+
+- scene cut
+- high vehicle speed with large visual change
+- intersection transition
+- label boundary uncertain
+- original label marked ambiguous
+
+### Outputs
+
+```text
+data/temporal/propagation_candidates.csv
+data/temporal/propagation_accepted.csv
+data/temporal/propagation_rejected.csv
+```
+
+### Purpose
+
+Temporal logic is for:
+
+- label cleaning
+- data expansion
+- ambiguity resolution
+
+It is not required for the first model architecture.
+
+---
+
+## AJ. High-Resolution Evidence And Future ROI Rescue
+
+The first production classifier remains full-frame.
+
+But v1 must reserve a future evidence branch.
+
+### Why
+
+Some roadwork errors come from small local cues:
+
+- tiny cones
+- far arrow boards
+- shoulder workers
+- edge-of-frame lane closure
+- partial machinery
+
+Full-frame summary features may miss these.
+
+C-RADIOv4 dense features can support future evidence mining.
+
+### Future branch
+
+Planned files:
+
+```text
+analysis/evidence_mining.py
+infer/evidence.py
+models/heads/evidence_head.py
+```
+
+### Possible future behavior
+
+For uncertain predictions:
+
+1. run primary classifier
+2. if uncertainty bucket is high
+3. extract dense/spatial features
+4. score local evidence regions
+5. attach evidence summary to prediction
+
+This is not day-one training.
+
+It is a reserved path so the architecture does not hit a wall.
+
+---
+
+## AK. CutMix Final Policy
+
+Replace the earlier softer CutMix policy with this stricter rule.
+
+### Default
+
+```yaml
+augmentation:
+  lp:
+    cutmix_alpha: 0.0
+  stage1:
+    cutmix_alpha: 0.0
+  stage2:
+    cutmix_alpha: 0.0
+```
+
+### Stage 2-only ablation
+
+Only after a valid baseline:
+
+```yaml
+augmentation:
+  stage2:
+    cutmix_alpha: 0.3
+```
+
+### Rule
+
+CutMix is never active in:
+
+- LP
+- Stage 1 baseline
+- calibration
+- final evaluation
+
+Reason:
+
+- binary scene labels can be damaged by mixed images
+- roadwork cues can be small and localized
+- early PEFT training benefits from clean labels
+
+---
+
+## AL. Stage-Specific LLRD Optimizer Rules
+
+LLRD must be explicit.
+
+### Stage 1 PEFT
+
+Backbone base weights:
+
+- frozen
+- no optimizer group
+
+Head:
+
+- full head LR
+- no LLRD decay
+
+Adapters:
+
+- LoRA/DoRA params get block-aware decay if block index is known
+
+Formula:
+
+```text
+adapter_lr(block_i) = base_lora_lr * (0.92 ** (num_blocks - 1 - block_i))
+```
+
+Top blocks receive highest adapter LR.
+
+Earlier blocks receive lower but nonzero adapter LR.
+
+If block index cannot be resolved:
+
+- use base LoRA LR
+- log unresolved names
+- do not silently drop params
+
+### Stage 2 partial unfreeze
+
+Frozen blocks:
+
+- no optimizer group
+
+Unfrozen last N blocks:
+
+- partial LR
+- optional LLRD inside the unfrozen set only
+
+Head:
+
+- head LR
+
+Adapters:
+
+- keep trained adapters active
+- use lower LR or freeze adapters depending on the selected Stage 2 config
+
+Default:
+
+```yaml
+stage2:
+  adapter_lr_multiplier: 0.25
+  backbone_lr: 2.0e-5
+  head_lr_multiplier: 3.0
+  llrd_decay: 0.92
+```
+
+### Guard
+
+Every optimizer group report must include:
+
+- group name
+- parameter count
+- tensor count
+- LR
+- weight decay
+- example parameter names
+
+---
+
+## AM. Calibration-Aware Ensemble Policy
+
+This is future-facing, but must be designed now.
+
+### Default single-model path
+
+Use:
+
+- one C-RADIOv4 model
+- soup
+- temperature scaling
+- threshold
+
+### Future ensemble path
+
+When DINOv3 or another backbone is added:
+
+1. collect logits from each model
+2. fit ensemble weights on `val_calib`
+3. fuse logits
+4. temperature scale fused logits
+5. choose threshold
+6. evaluate on test once
+
+### Rule
+
+Do not:
+
+- average probabilities
+- hand-tune weights
+- calibrate each model separately and then average probabilities as primary path
+
+Do:
+
+- fuse logits
+- calibrate after fusion
+- report ECE before and after fusion
+
+---
+
+## AN. Required New Config Files From Addendum v2
+
+Add these to the v1 config plan:
+
+```text
+conf/peft/
+  lora_r64_all_linear_loram.yaml
+  aurora_r32_all_linear.yaml
+  aurora_r64_all_linear.yaml
+
+conf/scheduler/
+  wsd_s_branching.yaml
+
+conf/ema/
+  full_run_required.yaml
+  debug_disabled.yaml
+
+conf/model/
+  cradiov4_h_dual_blend_512.yaml
+  cradiov4_h_siglip_summary_512.yaml
+  cradiov4_h_dual_blend_768.yaml
+  cradiov4_h_vitdet_highres.yaml
+
+conf/tta/
+  selective_518_384_256.yaml
+
+conf/calibration/
+  temperature_ece005.yaml
+  instance_temperature_experimental.yaml
+
+conf/data/
+  temporal_propagation.yaml
+  roadwork_bucket_registry.yaml
+  label_cleaning_round.yaml
+
+conf/augmentation/
+  no_cutmix.yaml
+  stage2_cutmix_ablation.yaml
+```
+
+---
+
+## AO. Required New Source Files From Addendum v2
+
+Add these to the v1 source plan:
+
+```text
+src/roadwork_classifier_v1/
+  analysis/
+    evidence_mining.py
+    label_cleaning.py
+    bucket_metrics.py
+  data/
+    temporal.py
+    dataset_versions.py
+    bucket_registry.py
+  infer/
+    evidence.py
+    uncertainty.py
+  models/
+    heads/
+      evidence_head.py
+  train/
+    promotion.py
+    wsd_branching.py
+```
+
+These files are not all day-one implementation.
+
+They are architectural slots to prevent v1 from becoming another oversized monolith.
+
+---
+
+## AP. Updated First Experiment Matrix
+
+The first matrix should now be:
+
+### Correctness run
+
+```text
+cradiov4h_dual_blend_lora_r64_pissa_smoke_lp_stage1
+```
+
+Purpose:
+
+- prove v1 correctness
+
+### Required feature ablation
+
+```text
+cradiov4h_dual_blend_dora_r64_pissa_lpft_wsd
+cradiov4h_siglip_summary_dora_r64_pissa_lpft_wsd
+```
+
+Purpose:
+
+- choose feature mode using Natix reward and MCC
+
+### Required PEFT/init branch
+
+```text
+cradiov4h_best_feature_lora_r64_loram_lpft_wsd
+```
+
+Purpose:
+
+- test magnitude-aware init
+
+### High-upside branch
+
+```text
+cradiov4h_best_feature_aurora_lpft_wsd
+```
+
+Purpose:
+
+- test nonlinear adapter if implementation is reliable
+
+### Stage 2 branch
+
+```text
+cradiov4h_best_recipe_stage2_last4_cosine
+cradiov4h_best_recipe_stage2_last4_cutmix_ablation
+```
+
+Purpose:
+
+- test partial unfreeze and Stage 2-only CutMix
+
+### Final candidate
+
+```text
+cradiov4h_best_recipe_ema_soup_calibrated_selective_tta
+```
+
+Purpose:
+
+- final deployable candidate
+
+---
+
+## AQ. Updated Final Definition
+
+After this addendum, the complete target is:
+
+- C-RADIOv4-first
+- summary and dense encoder consumers
+- primary full-frame classifier
+- reserved evidence lane
+- official PEFT baseline
+- required DoRA comparison
+- required LoRAM-init branch
+- AuroRA high-upside branch
+- WSD with branchable cooldown strategy
+- EMA mandatory for full runs
+- greedy soup from EMA checkpoints
+- temperature scaling with ECE gate
+- threshold optimized on deployment objective
+- selective TTA only
+- label-cleaning workflow
+- ROADWork failure ontology
+- sequence-aware data policy
+- resolution and cue-preservation doctrine
+- method promotion rules
+- no text-side LoRA
+- no silent artifact fallback
+- no giant Python experiment factory
+- no training/inference entanglement
+
+This is the strongest v1 plan currently represented by the local research docs.
