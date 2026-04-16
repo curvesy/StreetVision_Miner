@@ -1,0 +1,25 @@
+name: roadwork-v1-ci
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install package
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "roadwork_classifier_v1[dev]"
+      - name: Unit tests
+        run: pytest -q roadwork_classifier_v1/tests
+      - name: Config check
+        run: roadwork-v1 config-check --config roadwork_classifier_v1/conf/experiments/cradiov4h_dual_lora_r64_pissa_lpft_wsd.yaml
+      - name: Stack preflight
+        run: roadwork-v1 preflight --run-dir /tmp/roadwork-v1-ci

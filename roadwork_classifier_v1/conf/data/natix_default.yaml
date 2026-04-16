@@ -1,0 +1,12 @@
+dataset_name: natix
+manifest_path: null
+image_column: image_path
+label_column: label
+source_column: source
+sequence_column: sequence_id
+val_model_split: 0.10
+val_calib_split: 0.05
+test_split: 0.10
+split_policy: source_sequence_time_aware
+hash_preflight_required: true
+

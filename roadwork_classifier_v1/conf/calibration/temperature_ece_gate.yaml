@@ -1,0 +1,7 @@
+method: temperature
+optimizer: lbfgs
+temperature_bounds: [0.5, 5.0]
+acceptance_ece: 0.05
+threshold_objective: natix_reward
+fallback_objective: mcc
+

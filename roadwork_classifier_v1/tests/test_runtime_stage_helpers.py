@@ -1,0 +1,50 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+import torch
+from torch import nn
+
+from roadwork_classifier_v1.infer.tta import should_run_tta
+from roadwork_classifier_v1.runtime.verify_stack import collect_versions
+from roadwork_classifier_v1.train.stages.lp import load_head_state, lp_passed, save_head_state
+from roadwork_classifier_v1.train.stages.stage2_partial import assert_stage2_artifact_if_complete
+
+
+class ToyModel(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.head = nn.Linear(2, 2)
+
+
+def test_lp_head_state_roundtrip(tmp_path) -> None:
+    model = ToyModel()
+    path = save_head_state(model, tmp_path)
+    with torch.no_grad():
+        model.head.weight.add_(1)
+    load_head_state(model, path)
+    assert path.exists()
+
+
+def test_lp_gate() -> None:
+    assert lp_passed({"mcc": 0.2, "loss": 1.0})
+    assert not lp_passed({"mcc": -0.1, "loss": 1.0})
+
+
+def test_stage2_missing_artifact_fails(tmp_path) -> None:
+    stage2 = tmp_path / "stage2"
+    stage2.mkdir()
+    (stage2 / "stage2_complete.json").write_text(json.dumps({"ok": True}))
+    with pytest.raises(FileNotFoundError):
+        assert_stage2_artifact_if_complete(tmp_path)
+
+
+def test_tta_uncertainty_gate() -> None:
+    mask = should_run_tta(torch.tensor([0.99, 0.51]), confidence_skip=0.95)
+    assert mask.tolist() == [False, True]
+
+
+def test_collect_versions_has_torch() -> None:
+    assert "torch" in collect_versions()
+

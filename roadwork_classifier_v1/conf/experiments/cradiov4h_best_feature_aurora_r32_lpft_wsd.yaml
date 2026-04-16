@@ -1,0 +1,7 @@
+inherits: cradiov4h_dual_lora_r64_pissa_lpft_wsd
+peft:
+  preset: lora_r64_pissa_vision_only
+  method: aurora
+  r: 32
+  alpha: 64
+

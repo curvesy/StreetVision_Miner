@@ -1,0 +1,22 @@
+run:
+  name: cradiov4h_dual_lora_r64_pissa_lpft_wsd
+  output_root: runs_v1
+
+model:
+  preset: cradiov4_h_dual_512
+
+data:
+  preset: natix_default
+
+peft:
+  preset: lora_r64_pissa_vision_only
+
+train:
+  preset: lpft_wsd
+
+calibration:
+  preset: temperature_ece_gate
+
+tta:
+  preset: selective_identity_first
+

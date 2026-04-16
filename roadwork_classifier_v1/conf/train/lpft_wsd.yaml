@@ -1,0 +1,47 @@
+smoke:
+  enabled: true
+  epochs: 1
+
+lp:
+  enabled: true
+  epochs: 3
+  lr: 0.0003
+
+stage1:
+  enabled: true
+  epochs: 60
+  scheduler: wsd
+  lr_lora: 0.00015
+  lr_head_multiplier: 3.0
+  batch_size: 4
+  grad_accum: 8
+  weight_decay: 0.10
+  grad_clip: 1.0
+
+wsd:
+  warmup_ratio: 0.05
+  stable_ratio: 0.80
+  cooldown_ratio: 0.15
+  cooldown_shape: cosine
+  min_lr_ratio: 0.01
+  beta2_stable: 0.95
+  beta2_cooldown: 0.999
+
+stage2:
+  enabled: false
+  epochs: 20
+  scheduler: cosine
+  unfreeze_last_n: 4
+  lr: 0.000015
+  llrd_decay: 0.92
+
+ema:
+  enabled: true
+  decay: 0.9998
+
+augmentation:
+  cutmix_lp: 0.0
+  cutmix_stage1_early: 0.0
+  cutmix_stage1_late_ablation: 0.2
+  cutmix_stage2_ablation: 0.3
+

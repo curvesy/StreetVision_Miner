@@ -1,0 +1,18 @@
+enabled: true
+mode: selective
+aggregate: stable_mean_logits
+confidence_skip: 0.95
+views:
+  - name: identity_512
+    resolution: 512
+    transform: identity
+  - name: hflip_512
+    resolution: 512
+    transform: horizontal_flip
+  - name: identity_448
+    resolution: 448
+    transform: identity
+  - name: identity_384
+    resolution: 384
+    transform: identity
+

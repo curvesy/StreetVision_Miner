@@ -1,0 +1,11 @@
+backbone_type: cradiov4
+model_name_or_path: nvidia/C-RADIOv4-H
+model_revision: null
+trust_remote_code: true
+load_backend: auto
+feature_mode: dual
+input_resolution: 512
+gradient_checkpointing: true
+checkpointing_use_reentrant: false
+torch_compile: false
+

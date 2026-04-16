@@ -1,0 +1,56 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "roadwork-classifier-v1"
+version = "0.1.0"
+description = "C-RADIOv4-first roadwork classifier rebuild"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+authors = [{ name = "NATIX Network" }]
+dependencies = [
+  "torch>=2.11.0",
+  "torchvision",
+  "transformers>=5.5.0,<6.0",
+  "peft>=0.19.0",
+  "accelerate",
+  "datasets",
+  "safetensors>=0.7.0",
+  "jsonargparse",
+  "pyyaml",
+  "pydantic>=2.12",
+  "pillow",
+  "albumentations>=2.0.8",
+  "scikit-learn",
+  "numpy",
+  "scipy",
+]
+
+[project.optional-dependencies]
+dev = ["ruff", "pyright", "pytest"]
+tracking = ["mlflow"]
+serve = ["fastapi", "uvicorn[standard]"]
+experiments = ["schedulefree"]
+
+[project.scripts]
+roadwork-v1 = "roadwork_classifier_v1.cli.main:main"
+roadwork-v1-train = "roadwork_classifier_v1.cli.main:main"
+roadwork-v1-config-check = "roadwork_classifier_v1.cli.main:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/roadwork_classifier_v1"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-q --tb=short"
