@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from torch import nn
+from transformers import TrainerCallback
+
+from roadwork_classifier_v1.train.ema import EMA
 
 
 def lora_grad_audit(model: nn.Module) -> dict[str, object]:
@@ -35,3 +38,14 @@ def rank_collapse_report(model: nn.Module) -> dict[str, float]:
             continue
     return report
 
+
+class EMACallback(TrainerCallback):
+    """Hugging Face Trainer callback that updates EMA after optimizer steps."""
+
+    def __init__(self, ema: EMA) -> None:
+        self.ema = ema
+
+    def on_optimizer_step(self, args, state, control, model=None, **kwargs):
+        del args, state, control, kwargs
+        if model is not None:
+            self.ema.update(model)

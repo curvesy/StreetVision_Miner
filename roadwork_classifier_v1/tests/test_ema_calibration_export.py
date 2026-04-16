@@ -14,7 +14,9 @@ def test_ema_tracks_trainable_params() -> None:
     with torch.no_grad():
         model.weight.add_(1.0)
     ema.update(model)
-    assert "weight" in ema.state_dict()
+    state = ema.state_dict()
+    assert "shadow" in state
+    assert "weight" in state["shadow"]
 
 
 def test_temperature_calibrator_fits_and_transforms() -> None:
@@ -42,4 +44,3 @@ def test_export_manifest_roundtrip(tmp_path) -> None:
     path = tmp_path / "manifest.json"
     write_export_manifest(path, manifest)
     assert read_export_manifest(path).feature_mode == "dual"
-

@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 def stage2_artifact(run_dir: Path) -> Path:
-    return run_dir / "stage2_partial" / "full_model.pt"
+    return run_dir / "stage2_partial_best" / "full_model.pt"
 
 
 def assert_stage2_artifact_if_complete(run_dir: Path) -> None:

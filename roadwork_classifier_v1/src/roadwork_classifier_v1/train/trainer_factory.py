@@ -19,7 +19,7 @@ from roadwork_classifier_v1.train.optimizers import split_peft_head_param_groups
 from roadwork_classifier_v1.train.schedules import build_wsd_scheduler
 
 
-def build_trainer(model, config: ExperimentConfig, train_dataset, eval_dataset, collator=None, stage: str = "stage1"):
+def build_trainer(model, config: ExperimentConfig, train_dataset, eval_dataset, collator=None, stage: str = "stage1", callbacks=None):
     from transformers import Trainer, TrainingArguments
 
     output_dir = Path(config.run.output_root) / config.run.name / stage
@@ -54,6 +54,7 @@ def build_trainer(model, config: ExperimentConfig, train_dataset, eval_dataset, 
         compute_metrics=_compute_metrics,
         preprocess_logits_for_metrics=_preprocess_logits,
         optimizers=(optimizer, scheduler),
+        callbacks=list(callbacks or []),
     )
 
 
