@@ -18,6 +18,7 @@ class ExportManifest(BaseModel):
     threshold: float
     calibration_method: str
     metrics: dict[str, float]
+    export_format: str = "torch_state_dict"
 
 
 def write_export_manifest(path: Path, manifest: ExportManifest) -> None:
@@ -27,4 +28,3 @@ def write_export_manifest(path: Path, manifest: ExportManifest) -> None:
 
 def read_export_manifest(path: Path) -> ExportManifest:
     return ExportManifest.model_validate_json(path.read_text(encoding="utf-8"))
-

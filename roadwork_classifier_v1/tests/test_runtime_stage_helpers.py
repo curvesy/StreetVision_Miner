@@ -8,6 +8,8 @@ from torch import nn
 
 from roadwork_classifier_v1.infer.tta import should_run_tta
 from roadwork_classifier_v1.runtime.verify_stack import collect_versions
+from roadwork_classifier_v1.train.checkpointing import latest_valid_checkpoint
+from roadwork_classifier_v1.train.callbacks import rank_collapse_report
 from roadwork_classifier_v1.train.stages.lp import load_head_state, lp_passed, save_head_state
 from roadwork_classifier_v1.train.stages.stage2_partial import assert_stage2_artifact_if_complete
 
@@ -48,3 +50,21 @@ def test_tta_uncertainty_gate() -> None:
 def test_collect_versions_has_torch() -> None:
     assert "torch" in collect_versions()
 
+
+def test_latest_valid_checkpoint_accepts_optimizer_bin(tmp_path) -> None:
+    ckpt = tmp_path / "checkpoint-10"
+    ckpt.mkdir()
+    (ckpt / "trainer_state.json").write_text("{}")
+    (ckpt / "optimizer.bin").write_text("x")
+    assert latest_valid_checkpoint(tmp_path) == ckpt
+
+
+def test_rank_collapse_report_ignores_empty_lora_dicts() -> None:
+    class EmptyLoRAModule(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lora_A = nn.ModuleDict()
+            self.lora_B = nn.ModuleDict()
+
+    model = EmptyLoRAModule()
+    assert rank_collapse_report(model) == {}

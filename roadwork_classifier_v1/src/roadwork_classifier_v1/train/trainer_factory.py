@@ -15,7 +15,7 @@ import torch
 
 from roadwork_classifier_v1.config.schema import ExperimentConfig
 from roadwork_classifier_v1.eval.metrics import compute_binary_metrics
-from roadwork_classifier_v1.train.optimizers import split_peft_head_param_groups
+from roadwork_classifier_v1.train.optimizers import split_peft_head_param_groups, split_stage2_llrd_param_groups
 from roadwork_classifier_v1.train.schedules import build_wsd_scheduler
 
 
@@ -27,6 +27,7 @@ def build_trainer(model, config: ExperimentConfig, train_dataset, eval_dataset, 
     steps_per_epoch = max(len(train_dataset) // (stage_settings["batch_size"] * stage_settings["grad_accum"]), 1)
     total_steps = max(steps_per_epoch * stage_settings["epochs"], 1)
     optimizer, scheduler = _build_stage_optimizer(model, config, stage, total_steps)
+    bf16_mixed, fp16_mixed = _precision_flags()
 
     args = TrainingArguments(
         output_dir=str(output_dir),
@@ -34,7 +35,8 @@ def build_trainer(model, config: ExperimentConfig, train_dataset, eval_dataset, 
         per_device_eval_batch_size=stage_settings["batch_size"],
         gradient_accumulation_steps=stage_settings["grad_accum"],
         num_train_epochs=stage_settings["epochs"],
-        bf16=True,
+        bf16=bf16_mixed,
+        fp16=fp16_mixed,
         torch_compile=False,
         remove_unused_columns=False,
         eval_strategy="epoch",
@@ -85,6 +87,8 @@ def _stage_settings(config: ExperimentConfig, stage: str) -> dict[str, int]:
 
 
 def _build_stage_optimizer(model, config: ExperimentConfig, stage: str, total_steps: int):
+    bf16_mixed, _fp16_mixed = _precision_flags()
+    fused_ok = torch.cuda.is_available() and not bf16_mixed
     if stage in {"stage1", "smoke"}:
         groups = split_peft_head_param_groups(
             model,
@@ -96,7 +100,7 @@ def _build_stage_optimizer(model, config: ExperimentConfig, stage: str, total_st
             groups,
             lr=config.train.stage1.lr_lora,
             betas=(0.9, config.train.wsd.beta2_stable),
-            fused=torch.cuda.is_available(),
+            fused=fused_ok,
         )
         scheduler = build_wsd_scheduler(
             optimizer,
@@ -110,12 +114,30 @@ def _build_stage_optimizer(model, config: ExperimentConfig, stage: str, total_st
         return optimizer, scheduler
 
     lr = config.train.lp.lr if stage == "lp" else config.train.stage2.lr
-    params = [param for param in model.parameters() if param.requires_grad]
-    if not params:
-        raise RuntimeError(f"Stage '{stage}' has zero trainable parameters.")
-    optimizer = torch.optim.AdamW(params, lr=lr, weight_decay=config.train.stage1.weight_decay, fused=torch.cuda.is_available())
+    if stage == "stage2":
+        groups = split_stage2_llrd_param_groups(
+            model,
+            lr=lr,
+            llrd_decay=config.train.stage2.llrd_decay,
+            weight_decay=config.train.stage1.weight_decay,
+        )
+        optimizer = torch.optim.AdamW(groups, lr=lr, weight_decay=config.train.stage1.weight_decay, fused=torch.cuda.is_available())
+    else:
+        params = [param for param in model.parameters() if param.requires_grad]
+        if not params:
+            raise RuntimeError(f"Stage '{stage}' has zero trainable parameters.")
+        optimizer = torch.optim.AdamW(params, lr=lr, weight_decay=config.train.stage1.weight_decay, fused=fused_ok)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(total_steps, 1), eta_min=lr * 0.01)
     return optimizer, scheduler
+
+
+def _precision_flags() -> tuple[bool, bool]:
+    if not torch.cuda.is_available():
+        return False, False
+    bf16_supported = bool(getattr(torch.cuda, "is_bf16_supported", lambda: False)())
+    if bf16_supported:
+        return True, False
+    return False, True
 
 
 def _preprocess_logits(logits, labels):

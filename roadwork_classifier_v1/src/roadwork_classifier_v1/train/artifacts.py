@@ -32,7 +32,7 @@ def save_peft_candidate(model, path: Path) -> Path:
 def save_ema_peft_candidate(model, ema: EMA, path: Path) -> Path:
     stored = ema.store(model)
     ema.copy_to(model)
-    save_peft_artifact(model, path / "peft_adapter")
+    save_peft_artifact(model, path)
     torch.save(ema.state_dict(), path / "shadow.pt")
     ema.restore(model, stored)
     return path

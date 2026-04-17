@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from roadwork_classifier_v1.config.schema import DataConfig
@@ -15,13 +16,14 @@ def load_dataset_dict(config: DataConfig, output_dir: Path | None = None, seed: 
     from datasets import DatasetDict, load_dataset
 
     if config.manifest_path:
-        path = Path(config.manifest_path)
+        path = Path(os.path.expandvars(config.manifest_path)).expanduser()
         if path.suffix == ".jsonl":
             ds = load_dataset("json", data_files=str(path))["train"]
         elif path.suffix == ".json":
             ds = load_dataset("json", data_files=str(path))["train"]
         else:
             raise ValueError(f"Unsupported manifest file: {path}")
+        ds = _resolve_manifest_image_paths(ds, path.parent, config.image_column)
         dsd = create_stratified_splits(ds, config, seed=seed)
     else:
         loaded = load_dataset(config.dataset_name)
@@ -54,3 +56,15 @@ def load_dataset_with_transforms(
     ds = load_dataset_dict(config, output_dir=output_dir, seed=seed)
     return attach_transforms(ds, train_transform, eval_transform, config.image_column, config.label_column)
 
+
+def _resolve_manifest_image_paths(dataset, root: Path, image_column: str):
+    if image_column not in dataset.column_names:
+        return dataset
+
+    def _resolve(example: dict) -> dict:
+        path = Path(example[image_column])
+        if not path.is_absolute():
+            example[image_column] = str((root / path).resolve())
+        return example
+
+    return dataset.map(_resolve, desc="Resolving manifest image paths")

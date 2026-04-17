@@ -1,371 +1,350 @@
-
-  2. Environment-proof work
-  Partly now, partly not.
-  uv.lock and version-policy code can be prepared now, but a real “2026 stack proven” claim needs dependency resolution and runtime validation.
-
-  3. Runtime proof work
-  Cannot be finished without real runs.
-  This includes:
-
-  - real GPU smoke
-  - real LoRA backward proof on C-RADIO from v1
-  - real dataset execution on your actual manifest
-  - real export->predict roundtrip on trained artifacts
-
-  So the short answer is:
-
-  - Yes, we can do almost all of the remaining architectural/code gaps first.
-  - No, we cannot honestly say “complete” until the proof runs happen.
-
-  Below is the full remaining list, excluding old backbones.
-
-  A. Proof/runtime gaps
-  These are not code gaps anymore.
-
-  1. Real GPU smoke proof
-     What is missing:
-
-  - load C-RADIO in v1 on a real GPU
-  - forward/backward
-  - confirm LoRA grads are alive
-  - confirm checkpoint save/load roundtrip
-
-  Why it matters:
-
-  - this is the first real correctness proof
-  - tests are not enough here
-
-  2. Real dataset execution proof
-     What is missing:
-
-  - run v1 against your actual manifest/data
-  - prove transforms, sample conversion, collator, splits, and labels all work together
-
-  Why it matters:
-
-  - most ML systems fail at real data boundaries, not unit tests
-
-  3. Real export -> predictor proof
-     What is missing:
-
-  - train one artifact
-  - export it
-  - load it back only through export-side predictor
-  - run actual inference
-
-  Why it matters:
-
-  - deployment path is only truly proven after this
-
-  B. Environment/stack gaps
-  These are partly code, partly ops.
-
-  4. uv.lock is missing
-     What is missing:
-
-  - actual locked dependency graph
-
-  Why it matters:
-
-  - without lock, “2026 stack” is only intent, not reproducible engineering
-
-  5. Actual stack is behind target
-     Current local preflight showed:
-
-  - torch 2.10.0
-  - transformers 5.3.0
-  - peft 0.18.1
-
-  But v1 target is newer.
-
-  What is missing:
-
-  - align installed stack with target
-  - prove v1 works on that stack
-
-  Why it matters:
-
-  - package metadata is not the same as a proven environment
-
-  C. Training-system gaps
-  These are the highest-value code gaps.
-
-  6. EMA is not integrated into the real run flow
-     Current:
-
-  - EMA utility exists
-
-  Missing:
-
-  - EMA wired into Stage 1 and Stage 2 candidate runs
-  - EMA artifact save/load
-  - compare raw vs EMA checkpoints
-  - reject full candidate runs when EMA is disabled if policy requires it
-  - promotion logic based on EMA-backed evaluation
-
-  Why it matters:
-
-  - the canonical plan treats EMA as required for serious runs
-
-  7. Greedy soup is missing
-     Current:
-
-  - uniform soup exists
-
-  Missing:
-
-  - greedy candidate selection
-  - Natix-reward-first objective
-  - comparison against single best and uniform soup
-  - support for heterogeneous candidate sets
-
-  Why it matters:
-
-  - this is a real planned recipe-selection component, not optional polish
-
-  8. Artifact/sentinel/promotion system is still too implicit
-     Current:
-
-  - behavior exists inside pipeline.py
-
-  Missing:
-
-  - dedicated artifacts.py
-  - dedicated sentinels.py
-  - dedicated checkpointing.py
-  - dedicated promotion.py
-  - richer metadata for each stage artifact
-  - explicit “candidate / promoted / deployable” lifecycle
-
-  Why it matters:
-
-  - right now the code works, but the run system is still thinner than the canonical design
-
-  9. Evaluator layer is not split out
-     Current:
-
-  - evaluation is embedded in pipeline flow
-
-  Missing:
-
-  - dedicated evaluator.py
-  - reusable artifact evaluation entrypoint
-  - comparison utilities for candidate runs
-
-  Why it matters:
-
-  - evaluation should be its own service, not mixed into orchestration
-
-  D. Calibration gaps
-  Current calibration is usable but not complete.
-
-  10. Calibration ladder is incomplete
-     Current:
-
-  - temperature scaling
-  - domain-aware temperature
-  - ECE gate baseline
-
-  Missing:
-
-  - focal temperature
-  - Platt scaling
-  - Venn-Abers
-  - CalAttn / instance-wise branch
-  - enhanced calibration parity from old repo
-  - fallback ladder between methods
-  - calibration drift reporting
-
-  Why it matters:
-
-  - the plan explicitly wants calibration as a structured subsystem, not a single method
-
-  E. TTA gaps
-  11. TTA is helper-level, not production policy
-  Current:
-
-  - selective TTA helpers
-  - identity-first rule
-
-  Missing:
-
-  - per-view validation pipeline
-  - StableTTA-style aggregation policy
-  - promotion logic for view sets
-  - runtime TTA hit/skip logging
-  - TTA ablation outputs by resolution and view
-
-  Why it matters:
-
-  - right now TTA is a utility, not an evaluated decision policy
-
-  F. Monitoring/reporting/review gaps
-  12. Monitoring is incomplete
-  Current:
-
-  - hard mining helper
-  - ROADWork validation helper
-  - buckets support
-
-  Missing:
-
-  - prediction log writer
-  - drift reports
-  - uncertainty bucket outputs
-  - review queue export
-  - delayed-label loop
-  - temporal propagation candidate loop
-  - label cleaning workflow integration
-
-  Why it matters:
-
-  - the canonical plan is not just training; it includes production review loops
-
-  13. Reporting stack is incomplete
-     Current:
-
-  - hard mining
-  - external validation
-  - export tree
-
-  Missing:
-
-  - richer CSV/HTML reporting
-  - FP/FN package export
-  - gallery generation
-  - report packaging for review
-
-  Why it matters:
-
-  - old repo had more reporting than v1 currently does
-
-  G. CLI/config/data structure gaps
-  These are architecture-cleanup gaps, not correctness blockers.
-
-  14. CLI is still too centralized
-     Current:
-
-  - one cli/main.py
-
-  Missing:
-
-  - cli/train.py
-  - cli/eval.py
-  - cli/export.py
-  - cli/validate_data.py
-  - thin cli/app.py
-
-  Why it matters:
-
-  - current CLI is okay, but not the final clean surface
-
-  15. Config architecture is still too centralized
-     Current:
-
-  - one main schema file
-  - one loader
-
-  Missing:
-
-  - schema split by domain
-  - validation module split
-  - override module split
-  - more explicit runtime/export schema separation
-
-  Why it matters:
-
-  - okay for now, but not final maintainable shape
-
-  16. Data system is still basic relative to plan
-     Current:
-
-  - load/split/transforms/samples/metadata basics
-
-  Missing:
-
-  - leakage checks
-  - temporal utilities
-  - bucket registry
-  - dataset version tracking
-  - richer validation CLI
-  - stronger lineage/hash outputs
-  - optional DVC path later
-
-  Why it matters:
-
-  - enough to run, not enough to be the full data platform described in the plan
-
-  17. Tracking/experiment management is still minimal
-     Current:
-
-  - registry CSV
-  - optional mlflow dependency entry
-
-  Missing:
-
-  - tracking abstraction
-  - structured run summaries
-  - candidate comparison summaries
-  - promotion history
-  - optional MLflow integration
-
-  Why it matters:
-
-  - current experiment management is lightweight, not fully operational
-
-  H. PEFT ladder gaps
-  18. PEFT branch ladder is mostly planned, not fully executable
-  Current:
-
-  - core LoRA path
-  - config stubs for GraLoRA / DeLoRA / AuroRA / DoRA
-
-  Missing:
-
-  - verified support checks against installed PEFT
-  - orthogonal/LoRAM branch
-  - RSLoRA controlled branch
-  - WSD-S branch-cooldown branch
-  - schedule-free optimizer branch
-  - TIES/DARE soup branch
-  - proper experimental gating for unsupported features
-
-  Why it matters:
-
-  - the plan includes a richer experiment ladder than the code currently supports
-
-  I. Deployment gaps
-  19. Deployment path is still basic
-  Current:
-
-  - export tree
-  - model card
-  - export-side predictor
-
-  Missing:
-
-  - stronger artifact manifest coverage
-  - load-time stack verification
-  - deployment validation script
-  - richer model-card/license metadata
-  - calibrated inference audit logs
-  - future torch.export / TensorRT roadmap hooks
-
-  Why it matters:
-
-  - deployment exists, but not as a hardened subsystem yet
-
-  J. ROADWork workflow gaps
-  20. ROADWork workflow is only seeded
-  Current:
-
-  - external validation helper
-  - buckets support
-
-  Missing:
-
-  - transfer evaluation harness
-  - domain-gap diagnosis outputs
+# `roadwork_classifier_v1` Remaining Work
+
+Date: 2026-04-16
+
+Purpose: this file is the live remainder list for `roadwork_classifier_v1`.
+It supersedes scattered chat notes. It is derived from:
+
+- the current `roadwork_classifier_v1/` code
+- the old `roadwork_classifier/` package
+- [`upgrade_v1_canonical.md`](upgrade_v1_canonical.md)
+- [`MIGRATION_MAP.md`](../roadwork_classifier_v1/MIGRATION_MAP.md)
+
+This file excludes old deferred backbones unless explicitly noted.
+
+## 1. What Is Already Implemented
+
+These are no longer “remaining” items:
+
+- modular `roadwork_classifier_v1/` package with `src/` layout
+- C-RADIOv4-first model path
+- config load and schema validation
+- dataset load, split, transforms, sample conversion, collators
+- NATIX `prepare-data` CLI with prepared `images/`, `manifest.jsonl`, and `dataset_info.json`
+- vision-only PEFT targeting with text exclusion
+- PEFT checkpoint validation and save/load
+- smoke, LP, Stage 1, Stage 2 pipeline code
+- Stage 2 LLRD optimizer grouping
+- EMA integrated into Stage 1 and Stage 2 candidate runs
+- raw vs EMA artifact save and promotion
+- stage artifact helpers
+- stage sentinel helpers
+- checkpoint/proof helpers
+- first split-out evaluator layer
+- stricter artifact loading for expected PEFT vs full-model stages
+- explicit soup stage with uniform and greedy baseline over explicit candidate artifacts
+- bounded late-stage EMA snapshot collection for richer soup candidates
+- export tree and export-side predictor
+- `predict-export` CLI exists
+- temperature and domain-aware calibration baseline
+- uniform PEFT soup and uniform full-model soup
+- runtime registry, memory snapshots, stack report, versions
+- hard mining and ROADWork external validation helper
+- CI workflow
+- tests passing locally
+
+## 2. Remaining Work By Category
+
+### A. Runtime Proof Gaps
+
+These are not code gaps. They require real execution.
+
+1. Real GPU smoke proof
+- load C-RADIO from v1 on GPU
+- run forward and backward
+- confirm LoRA gradients are alive
+- confirm PEFT checkpoint save/load roundtrip
+
+2. Real dataset execution proof
+- run v1 against the real manifest/data
+- prove transforms, sample conversion, collator, splits, labels, and metrics all work together
+
+3. Real export -> predictor proof
+- train one artifact
+- export it
+- load it only through export-side predictor
+- run actual inference on images
+
+### B. Environment / Stack Gaps
+
+4. `uv.lock` is implemented
+Current:
+- `uv.lock` exists in `roadwork_classifier_v1/`
+- lock was generated from the v1 `pyproject.toml`
+- frozen sync was verified into `.venv`
+
+5. Locked project stack is now aligned, but runtime proof still remains
+Locked `.venv` preflight shows:
+- `torch 2.11.0`
+- `torchvision 0.26.0`
+- `transformers 5.5.4`
+- `peft 0.19.1`
+- `datasets 4.8.4`
+
+What remains:
+- real runtime proof on that locked stack
+- decide whether any package constraints should be tightened further after first GPU smoke
+
+### C. Training-System Gaps
+
+6. Soup is only partially complete
+Current:
+- uniform PEFT adapter soup exists
+- uniform full-model soup exists
+- explicit greedy soup stage exists
+- soup candidate comparison report exists
+- bounded late-stage EMA snapshot candidates are collected during Stage 1/Stage 2
+
+Missing:
+- richer heterogeneous candidate support across runs/recipes/seeds
+- formal best-vs-uniform-vs-greedy promotion table across all candidate classes
+- TIES/DARE branch after greedy baseline
+
+7. Promotion lifecycle is still basic
+Current:
+- raw vs EMA promotion exists
+- stage sentinels exist
+- artifact metadata exists
+
+Missing:
+- richer candidate metadata
+- explicit deployable artifact contract
+- artifact lineage summary across stages
+- best-vs-soup-vs-export promotion table
+
+8. `pipeline.py` is still too central
+Current:
+- major logic moved into helpers
+- run bootstrap moved to `train/context.py`
+- run summaries moved to `train/telemetry.py`
+- calibration/export moved to `train/stages/evaluate.py`
+
+Missing:
+- more of the orchestration should move into dedicated services so `pipeline.py` becomes a thin composition layer
+
+### D. Calibration Gaps
+
+9. Calibration ladder is incomplete
+Current:
+- temperature scaling
+- focal temperature scaling
+- domain-aware temperature
+- ECE gate baseline
+
+Missing:
+- Platt scaling
+- Venn-Abers
+- CalAttn / instance-wise branch
+- fuller enhanced calibration parity from old repo
+- richer fallback ladder between methods
+- calibration drift reporting
+
+### E. TTA Gaps
+
+10. TTA is still helper-level
+Current:
+- selective TTA helper functions
+- export/evaluator path can now execute selective TTA
+- identity-first validation rule
+
+Missing:
+- per-view validation pipeline
+- StableTTA-style aggregation if justified
+- explicit view-promotion policy
+- runtime TTA hit/skip logging
+- TTA ablation outputs by resolution/view set
+
+### F. Monitoring / Reporting / Review Gaps
+
+11. Monitoring is incomplete
+Current:
+- hard mining helper
+- ROADWork validation helper
+- bucket constants
+
+Missing:
+- prediction log writer
+- uncertainty bucket outputs
+- drift reports
+- review queue export
+- delayed-label loop
+- temporal propagation candidate workflow
+- label cleaning workflow integration
+
+12. Reporting stack is incomplete
+Current:
+- hard mining
+- external validation
+- export tree
+
+Missing:
+- richer CSV/HTML reporting
+- FP/FN package export
+- gallery generation
+- report packaging for review
+
+### G. CLI / Config / Data Structure Gaps
+
+13. CLI split is incomplete
+Current:
+- `cli/app.py` exists
+- `cli/train.py` exists
+- `cli/eval.py` exists
+- `cli/export.py` exists
+- `cli/validate_data.py` exists
+- `cli/main.py` is now a compatibility shim
+
+Missing:
+- more validation/reporting commands can still be added later
+
+14. Config split is incomplete
+Current:
+- `config/schemas/` exists with domain modules
+- compatibility re-export remains in `config/schema.py`
+- one loader entrypoint remains in `config/load.py`
+
+Missing:
+- validation module separation
+- override helpers
+
+15. Data platform is still basic relative to the canonical spec
+Current:
+- manifest loading
+- NATIX prepare-data CLI exists
+- splits
+- transforms
+- sample conversion
+- metadata tagging
+- manifest validation helpers exist
+- split leakage checks exist
+- dataset version/hash reporting exists
+- `validate-data` CLI exists
+
+Missing:
+- temporal utilities
+- bucket registry module
+- richer data validation CLI
+- explicit lineage/hash reporting beyond the current basics
+
+### H. Tracking / Experiment Management Gaps
+
+16. Tracking layer is still minimal
+Current:
+- registry CSV
+- optional `mlflow` dependency entry
+
+Missing:
+- tracking abstraction module
+- structured experiment summaries
+- branch comparison summaries
+- promotion history
+- optional MLflow wiring without vendor lock-in
+
+### I. PEFT Experiment Ladder Gaps
+
+17. PEFT branch ladder is still only partially real
+Current:
+- core LoRA path exists
+- config stubs exist for GraLoRA / DeLoRA / AuroRA / DoRA
+
+Missing:
+- verified implementation path for those branches
+- support checks against installed PEFT
+- orthogonal/LoRAM branch
+- RSLoRA controlled branch
+- WSD-S branch-cooldown path
+- schedule-free optimizer branch
+- TIES/DARE soup branch
+- FlyLoRA remains future work
+
+### J. ROADWork Workflow Gaps
+
+18. ROADWork workflow is still partial
+Current:
+- external validation helper exists
+- bucket support exists
+
+Missing:
+- transfer evaluation harness
+- domain-gap diagnosis outputs
+- bucket-tied review loops
+- temporal propagation candidate generation
+- fuller ontology-driven review workflow
+
+### K. Deployment Gaps
+
+19. Deployment path is still basic
+Current:
+- export tree
+- model card
+- export-side predictor
+- export validation helper exists
+- `validate-export` CLI exists
+- export manifest now records export format
+
+Missing:
+- stronger artifact manifest coverage
+- load-time stack verification in deployment path
+- deployment validation script
+- richer model-card/license metadata
+- calibrated inference audit logs
+- future `torch.export` / TensorRT path remains deferred
+
+## 3. What Is Intentionally Deferred
+
+These are not missing by mistake:
+
+- active DINOv3 v1 training path
+- active standalone SigLIP2 v1 training path
+- FlyLoRA
+- full TensorRT export acceleration path
+- full external tracking stack as a required dependency
+
+## 4. Recommended Order
+
+### Must implement before first serious GPU rent
+
+1. richer promotion/deployable artifact contract
+2. further pipeline decomposition
+3. optional BF16→FP16 guarded fallback if needed by first smoke
+4. stage-aware reporting/review outputs
+
+### Must prove on GPU / real data
+
+1. real GPU smoke
+2. real dataset execution
+3. real export->predict roundtrip
+
+### Good after first smoke passes
+
+1. calibration ladder expansion
+2. TTA policy expansion
+3. monitoring/reporting/review outputs
+4. ROADWork workflow expansion
+5. PEFT branch ladder support
+
+## 5. Short Truth
+
+`roadwork_classifier_v1` is no longer a scaffold. It now has:
+
+- runnable orchestration
+- EMA-integrated candidate lifecycle
+- stage proofs and sentinels
+- export/inference base
+- CI
+- passing tests
+
+But it is still not complete relative to:
+
+- the canonical upgrade plan
+- the old reporting/review workflow
+- the runtime proof bar needed for “ready to rent GPU and trust results”
+
+The biggest remaining gaps are now:
+
+- real runtime proof
+- calibration / TTA / monitoring expansion
+- reporting/review depth
   - bucket-tied review loops
   - temporal propagation candidate generation
   - ontology-driven review workflow
@@ -580,10 +559,9 @@
   1. Calibration ladder expansion
 
   - Add:
-      - focal temperature
       - Platt scaling
       - Venn-Abers
-      - enhanced calibration fallback ladder
+      - richer enhanced calibration fallback ladder
   - Leave CalAttn as experimental after proof.
 
   2. TTA as real decision policy

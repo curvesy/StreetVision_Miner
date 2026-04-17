@@ -18,7 +18,7 @@ def write_export_tree(
     threshold: float,
     metrics: dict[str, float],
     calibration_state: dict | None = None,
-) -> None:
+) -> ExportManifest:
     export_dir.mkdir(parents=True, exist_ok=True)
     (export_dir / "weights").mkdir(exist_ok=True)
     (export_dir / "decision").mkdir(exist_ok=True)
@@ -40,17 +40,17 @@ def write_export_tree(
         encoding="utf-8",
     )
     (export_dir / "metadata" / "metrics.json").write_text(json.dumps(metrics, indent=2, sort_keys=True))
-    write_export_manifest(
-        export_dir / "metadata" / "export_manifest.json",
-        ExportManifest(
-            model_version="v1",
-            run_name=config.run.name,
-            backbone=config.model.backbone_type,
-            feature_mode=config.model.feature_mode,
-            input_resolution=config.model.input_resolution,
-            peft_method=config.peft.method,
-            threshold=threshold,
-            calibration_method=config.calibration.method,
-            metrics=metrics,
-        ),
+    manifest = ExportManifest(
+        model_version="v1",
+        run_name=config.run.name,
+        backbone=config.model.backbone_type,
+        feature_mode=config.model.feature_mode,
+        input_resolution=config.model.input_resolution,
+        peft_method=config.peft.method,
+        threshold=threshold,
+        calibration_method=config.calibration.method,
+        metrics=metrics,
+        export_format="torch_state_dict",
     )
+    write_export_manifest(export_dir / "metadata" / "export_manifest.json", manifest)
+    return manifest

@@ -4,6 +4,7 @@ from torch import nn
 import torch
 
 from roadwork_classifier_v1.export.manifest import ExportManifest, read_export_manifest, write_export_manifest
+from roadwork_classifier_v1.export.model_card import write_model_card
 from roadwork_classifier_v1.train.calibration.temperature import TemperatureCalibrator, torch_ece
 from roadwork_classifier_v1.train.ema import EMA
 
@@ -44,3 +45,6 @@ def test_export_manifest_roundtrip(tmp_path) -> None:
     path = tmp_path / "manifest.json"
     write_export_manifest(path, manifest)
     assert read_export_manifest(path).feature_mode == "dual"
+    card = tmp_path / "MODEL_CARD.md"
+    write_model_card(card, manifest)
+    assert "Backbone" in card.read_text(encoding="utf-8")

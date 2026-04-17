@@ -14,11 +14,15 @@ import torch
 from roadwork_classifier_v1.data.samples import image_to_numpy
 from roadwork_classifier_v1.data.transforms import build_eval_transform
 from roadwork_classifier_v1.export.manifest import ExportManifest, read_export_manifest
+from roadwork_classifier_v1.export.validate import validate_export_tree
 
 
 class ExportPredictor:
     def __init__(self, export_dir: Path, model) -> None:
         self.export_dir = export_dir
+        report = validate_export_tree(export_dir)
+        if not report["passed"]:
+            raise FileNotFoundError(f"Invalid export tree at {export_dir}: missing={report['missing_files']}")
         self.manifest: ExportManifest = read_export_manifest(export_dir / "metadata" / "export_manifest.json")
         self.threshold = json.loads((export_dir / "decision" / "threshold.json").read_text())["threshold"]
         state = torch.load(export_dir / "weights" / "model_state.pt", weights_only=True, map_location="cpu")

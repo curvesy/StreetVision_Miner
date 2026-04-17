@@ -38,10 +38,13 @@ stage2:
 ema:
   enabled: true
   decay: 0.9998
+  snapshot_enabled: true
+  snapshot_max_keep: 8
+  snapshot_start_ratio: 0.5
+  snapshot_every_save: 1
 
 augmentation:
   cutmix_lp: 0.0
   cutmix_stage1_early: 0.0
   cutmix_stage1_late_ablation: 0.2
   cutmix_stage2_ablation: 0.3
-

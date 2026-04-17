@@ -17,6 +17,9 @@ dependencies = [
   "peft>=0.19.0",
   "accelerate",
   "datasets",
+  "timm>=1.0.25",
+  "einops>=0.8.1",
+  "open_clip_torch>=3.3.0",
   "safetensors>=0.7.0",
   "jsonargparse",
   "pyyaml",
@@ -26,13 +29,18 @@ dependencies = [
   "scikit-learn",
   "numpy",
   "scipy",
+  "pandas",
 ]
 
 [project.optional-dependencies]
-dev = ["ruff", "pyright", "pytest"]
-tracking = ["mlflow"]
+calibration = ["venn-abers>=1.5.1", "betacal>=1.1.0"]
+data-quality = ["cleanlab>=2.9.0", "imagehash>=4.3.2"]
+tracking = ["mlflow", "tensorboard>=2.20.0", "loguru>=0.7.3"]
 serve = ["fastapi", "uvicorn[standard]"]
 experiments = ["schedulefree"]
+
+[dependency-groups]
+dev = ["ruff", "pyright", "pytest"]
 
 [project.scripts]
 roadwork-v1 = "roadwork_classifier_v1.cli.main:main"

@@ -45,7 +45,7 @@ def load_cradio_backbone(config: ModelConfig) -> tuple[nn.Module, CradioBackendI
                     revision=config.model_revision,
                     trust_remote_code=config.trust_remote_code,
                     config=hf_cfg,
-                    torch_dtype=dtype,
+                    dtype=dtype,
                 )
                 return model, CradioBackendInfo(backend="hf", adaptor_names=list(adaptor_names))
         except Exception:
@@ -73,7 +73,7 @@ def load_cradio_backbone(config: ModelConfig) -> tuple[nn.Module, CradioBackendI
         repo,
         revision=config.model_revision,
         trust_remote_code=config.trust_remote_code,
-        torch_dtype=dtype,
+        dtype=dtype,
     )
     return model, CradioBackendInfo(backend="hf_blended_fallback", adaptor_names=[])
 
@@ -130,4 +130,3 @@ def nearest_supported_resolution(backbone: nn.Module, height: int, width: int) -
         if isinstance(resolved, tuple) and len(resolved) == 2:
             return int(resolved[0]), int(resolved[1])
     return height, width
-

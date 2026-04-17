@@ -1,0 +1,21 @@
+inherits: cradiov4h_dual_lora_r64_pissa_lpft_wsd
+
+run:
+  name: a6000_natix_baseline
+  output_root: $HOME/runs/roadwork_v1
+
+data:
+  preset: natix_default
+  manifest_path: $HOME/data/natix/manifest.jsonl
+
+soup:
+  method: greedy
+  top_k: 8
+  objective: natix_reward
+  fallback_objective: mcc
+  candidate_source: ema_candidates
+
+calibration:
+  preset: temperature_ece_gate
+  method: enhanced
+

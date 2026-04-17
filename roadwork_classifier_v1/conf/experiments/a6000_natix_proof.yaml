@@ -1,0 +1,45 @@
+inherits: a6000_natix_baseline
+
+run:
+  name: a6000_natix_proof
+
+train:
+  preset: lpft_wsd
+  smoke:
+    enabled: true
+    epochs: 1
+  lp:
+    enabled: true
+    epochs: 1
+    lr: 0.0003
+  stage1:
+    enabled: true
+    epochs: 4
+    scheduler: wsd
+    lr_lora: 0.00015
+    lr_head_multiplier: 3.0
+    batch_size: 4
+    grad_accum: 4
+    weight_decay: 0.10
+    grad_clip: 1.0
+  stage2:
+    enabled: false
+    epochs: 0
+    scheduler: cosine
+    unfreeze_last_n: 4
+    lr: 0.000015
+    llrd_decay: 0.92
+  ema:
+    enabled: true
+    decay: 0.9998
+    snapshot_enabled: true
+    snapshot_max_keep: 4
+    snapshot_start_ratio: 0.5
+    snapshot_every_save: 1
+
+soup:
+  method: uniform
+  top_k: 4
+  objective: natix_reward
+  fallback_objective: mcc
+  candidate_source: ema_candidates

@@ -62,6 +62,40 @@ def uniform_artifact_soup(artifact_dirs: list[Path], output_dir: Path) -> Path:
     return output_dir
 
 
+def load_peft_artifact_state(path: Path) -> dict[str, dict[str, torch.Tensor]]:
+    adapter_dir = path / "backbone_adapter"
+    if not is_valid_peft_checkpoint(adapter_dir):
+        raise FileNotFoundError(f"Invalid PEFT adapter checkpoint: {adapter_dir}")
+    head_path = path / "classification_head.pt"
+    if not head_path.exists():
+        raise FileNotFoundError(f"Missing classification head state: {head_path}")
+    return {
+        "adapter": _load_adapter_state(adapter_dir),
+        "head": load_torch_state(head_path)["head"],
+    }
+
+
+def save_peft_artifact_state(state: dict[str, dict[str, torch.Tensor]], template_artifact: Path, output_dir: Path) -> Path:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    template_adapter = template_artifact / "backbone_adapter"
+    if not is_valid_peft_checkpoint(template_adapter):
+        raise FileNotFoundError(f"Invalid PEFT template adapter: {template_adapter}")
+    (output_dir / "backbone_adapter").mkdir(exist_ok=True)
+    shutil.copy2(template_adapter / "adapter_config.json", output_dir / "backbone_adapter" / "adapter_config.json")
+    save_file(state["adapter"], output_dir / "backbone_adapter" / "adapter_model.safetensors")
+    torch.save({"head": state["head"]}, output_dir / "classification_head.pt")
+    return output_dir
+
+
+def average_peft_artifact_states(states: list[dict[str, dict[str, torch.Tensor]]]) -> dict[str, dict[str, torch.Tensor]]:
+    if len(states) < 2:
+        raise ValueError("Need at least two PEFT artifact states for averaging")
+    return {
+        "adapter": uniform_state_dict_soup([state["adapter"] for state in states]),
+        "head": uniform_state_dict_soup([state["head"] for state in states]),
+    }
+
+
 def _load_adapter_state(adapter_dir: Path) -> dict[str, torch.Tensor]:
     safetensors_path = adapter_dir / "adapter_model.safetensors"
     if safetensors_path.exists():

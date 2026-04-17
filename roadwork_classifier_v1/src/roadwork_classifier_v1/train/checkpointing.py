@@ -9,7 +9,12 @@ from pathlib import Path
 def latest_valid_checkpoint(stage_dir: Path) -> Path | None:
     checkpoints = sorted(stage_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]), reverse=True)
     for checkpoint in checkpoints:
-        if (checkpoint / "trainer_state.json").exists() and (checkpoint / "optimizer.pt").exists():
+        optimizer_exists = (
+            (checkpoint / "optimizer.pt").exists()
+            or (checkpoint / "optimizer.bin").exists()
+            or any(checkpoint.glob("optimizer_*.bin"))
+        )
+        if (checkpoint / "trainer_state.json").exists() and optimizer_exists:
             return checkpoint
     return None
 

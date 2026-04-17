@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 
 
 def mine_hard_examples(
@@ -17,6 +16,10 @@ def mine_hard_examples(
     top_k_fp: int = 100,
     top_k_fn: int = 100,
 ) -> Path:
+    try:
+        import pandas as pd
+    except ImportError as exc:
+        raise RuntimeError("pandas is required for hard-example mining. Install the base v1 environment or add pandas.") from exc
     preds = (probs_pos >= 0.5).astype(int)
     margin = np.abs(probs_pos - 0.5)
     rows = []
@@ -39,4 +42,3 @@ def mine_hard_examples(
     output_csv.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(output_csv, index=False)
     return output_csv
-

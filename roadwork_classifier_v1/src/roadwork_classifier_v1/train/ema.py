@@ -62,7 +62,7 @@ class EMA:
                 self.shadow[name] = cpu_param.clone()
                 continue
             ema_tensors.append(self.shadow[name])
-            model_tensors.append(cpu_param)
+            model_tensors.append(cpu_param.to(self.shadow[name].device))
         if not ema_tensors:
             return
         if hasattr(torch, "_foreach_lerp_"):
