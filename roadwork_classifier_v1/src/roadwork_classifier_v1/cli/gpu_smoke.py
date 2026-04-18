@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from roadwork_classifier_v1.config.load import load_experiment_config
 from roadwork_classifier_v1.data.dataset_versions import dataset_version_report
 from roadwork_classifier_v1.data.leakage import split_leakage_report
 from roadwork_classifier_v1.data.prepare import prepare_dataset
 from roadwork_classifier_v1.data.validation import validate_manifest_file
-from roadwork_classifier_v1.train.context import initialize_run, load_run_datasets, run_dir, write_json
+from pathlib import Path
+
+from roadwork_classifier_v1.train.context import expand_path, initialize_run, load_run_datasets, run_dir, write_json
 from roadwork_classifier_v1.train.pipeline import run_smoke_stage
 
 
@@ -39,7 +39,7 @@ def handle_gpu_smoke(
         )
 
     out = initialize_run(config)
-    manifest_path = Path(config.data.manifest_path) if config.data.manifest_path else None
+    manifest_path = expand_path(config.data.manifest_path) if config.data.manifest_path else None
     manifest_report = validate_manifest_file(manifest_path) if manifest_path is not None else None
     datasets = load_run_datasets(config, out)
     leakage = split_leakage_report(datasets)

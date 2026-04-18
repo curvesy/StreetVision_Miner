@@ -15,7 +15,7 @@ from roadwork_classifier_v1.runtime.versions import write_run_versions
 
 
 def run_dir(config: ExperimentConfig) -> Path:
-    return _expand_path(config.run.output_root) / config.run.name
+    return expand_path(config.run.output_root) / config.run.name
 
 
 def initialize_run(config: ExperimentConfig) -> Path:
@@ -50,5 +50,5 @@ def dataset_column(dataset, name: str) -> list[Any]:
         return ["unknown"] * len(dataset)
 
 
-def _expand_path(value: str | Path) -> Path:
+def expand_path(value: str | Path) -> Path:
     return Path(os.path.expandvars(str(value))).expanduser()

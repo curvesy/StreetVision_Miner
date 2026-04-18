@@ -8,6 +8,7 @@ from PIL import Image
 from torch import nn
 
 from roadwork_classifier_v1.cli.gpu_smoke import handle_gpu_smoke
+from roadwork_classifier_v1.cli.validate_data import handle_validate_data
 from roadwork_classifier_v1.config.schemas.calibration import CalibrationConfig, TTAConfig
 from roadwork_classifier_v1.config.schemas.data import DataConfig
 from roadwork_classifier_v1.config.schemas.experiment import ExperimentConfig
@@ -154,3 +155,93 @@ def test_gpu_smoke_helper_writes_summary(tmp_path, monkeypatch) -> None:
     payload = json.loads(summary_path.read_text(encoding="utf-8"))
     assert payload["passed"] is True
     assert payload["smoke_metrics"]["mcc"] == 0.5
+
+
+def test_gpu_smoke_expands_manifest_env_var(tmp_path, monkeypatch) -> None:
+    manifest_dir = tmp_path / "natix"
+    manifest_dir.mkdir()
+    manifest_path = manifest_dir / "manifest.jsonl"
+    manifest_path.write_text(
+        json.dumps({"sample_id": "a", "image_path": "x.jpg", "label": 1, "sha256": "h"}) + "\n",
+        encoding="utf-8",
+    )
+
+    from roadwork_classifier_v1.cli import gpu_smoke as mod
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    config = ExperimentConfig(
+        run=RunConfig(name="smoke", output_root=str(tmp_path / "runs")),
+        model=ModelConfig(backbone_type="cradiov4", model_name_or_path="repo"),
+        data=DataConfig(manifest_path="$HOME/natix/manifest.jsonl"),
+        peft=PeftConfig(),
+        train=TrainConfig(),
+        calibration=CalibrationConfig(),
+        tta=TTAConfig(),
+    )
+    monkeypatch.setattr(mod, "load_experiment_config", lambda path: config)
+    seen: dict[str, object] = {}
+
+    def _validate(path):
+        seen["manifest_path"] = path
+        return {"passed": True, "total": 1}
+
+    monkeypatch.setattr(mod, "validate_manifest_file", _validate)
+    monkeypatch.setattr(mod, "split_leakage_report", lambda datasets: {"passed": True, "collisions": []})
+    monkeypatch.setattr(mod, "load_run_datasets", lambda config, out: {"train": [], "val_model": []})
+    monkeypatch.setattr(mod, "run_smoke_stage", lambda config, datasets: {"mcc": 0.5})
+
+    def _init_run(cfg):
+        out = mod.run_dir(cfg)
+        out.mkdir(parents=True, exist_ok=True)
+        return out
+
+    monkeypatch.setattr(mod, "initialize_run", _init_run)
+
+    handle_gpu_smoke(
+        config_path=tmp_path / "dummy.yaml",
+        prepare_source=None,
+        prepare_output=None,
+        max_samples=None,
+        threads=1,
+        overwrite=False,
+    )
+
+    assert seen["manifest_path"] == manifest_path
+
+
+def test_validate_data_expands_manifest_env_var(tmp_path, monkeypatch, capsys) -> None:
+    manifest_dir = tmp_path / "natix"
+    manifest_dir.mkdir()
+    manifest_path = manifest_dir / "manifest.jsonl"
+    manifest_path.write_text(
+        json.dumps({"sample_id": "a", "image_path": "x.jpg", "label": 1, "sha256": "h"}) + "\n",
+        encoding="utf-8",
+    )
+
+    from roadwork_classifier_v1.cli import validate_data as mod
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    config = ExperimentConfig(
+        run=RunConfig(name="validate", output_root=str(tmp_path / "runs")),
+        model=ModelConfig(backbone_type="cradiov4", model_name_or_path="repo"),
+        data=DataConfig(manifest_path="$HOME/natix/manifest.jsonl"),
+        peft=PeftConfig(),
+        train=TrainConfig(),
+        calibration=CalibrationConfig(),
+        tta=TTAConfig(),
+    )
+    monkeypatch.setattr(mod, "load_experiment_config", lambda path: config)
+    monkeypatch.setattr(mod, "load_run_datasets", lambda config, out: {"train": [1], "val_model": [1]})
+    monkeypatch.setattr(mod, "split_leakage_report", lambda datasets: {"passed": True, "collisions": []})
+    seen: dict[str, object] = {}
+
+    def _validate(path):
+        seen["manifest_path"] = path
+        return {"passed": True, "total": 1}
+
+    monkeypatch.setattr(mod, "validate_manifest_file", _validate)
+
+    handle_validate_data(tmp_path / "dummy.yaml")
+
+    assert seen["manifest_path"] == manifest_path
+    assert str(manifest_path) in capsys.readouterr().out
