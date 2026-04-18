@@ -31,6 +31,8 @@ def calibrate_evaluate_export(
             dataset_column(datasets["val_calib"], "domain_type"),
             run_dir / "calibration",
             ece_gate=config.calibration.acceptance_ece,
+            method="enhanced" if config.calibration.method == "enhanced" else "temperature",
+            objective=config.calibration.threshold_objective,
         )
         threshold = float(calib_state["global"]["threshold"])
     else:

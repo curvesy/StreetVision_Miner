@@ -40,8 +40,18 @@ def build_tta_views(image, config) -> list[torch.Tensor]:
     return views
 
 
-def aggregate_selective_tta(model, image, config) -> torch.Tensor:
-    views = build_tta_views(image, config)
+def aggregate_selective_tta(model, image, config, *, allowed_view_names: set[str] | None = None) -> torch.Tensor:
+    selected_views = [
+        view for view in config.tta.views if allowed_view_names is None or view.name in allowed_view_names
+    ]
+    if not selected_views:
+        selected_views = [config.tta.views[0]]
+    arr = image_to_numpy(image)
+    views: list[torch.Tensor] = []
+    for view in selected_views:
+        transformed = arr if view.transform == "identity" else np.ascontiguousarray(arr[:, ::-1, :])
+        tensor = build_eval_transform(view.resolution, view.resolution)(image=transformed)["image"]
+        views.append(tensor)
     if not views:
         raise ValueError("TTA requires at least one configured view")
     base = model(pixel_values=views[0].unsqueeze(0)).logits.float()

@@ -17,6 +17,9 @@ def fit_domain_aware_calibration(
     output_dir: Path,
     min_domain_samples: int = 32,
     ece_gate: float = 0.05,
+    *,
+    method: str = "temperature",
+    objective: str = "mcc",
 ) -> dict[str, Any]:
     """Fit global calibration plus safe per-domain overrides.
 
@@ -25,8 +28,15 @@ def fit_domain_aware_calibration(
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     state: dict[str, Any] = {
-        "method": "domain_aware_temperature",
-        "global": fit_temperature_and_threshold(logits, labels, output_dir / "global", ece_gate=ece_gate),
+        "method": f"domain_aware_{method}",
+        "global": fit_temperature_and_threshold(
+            logits,
+            labels,
+            output_dir / "global",
+            ece_gate=ece_gate,
+            method=method,
+            objective=objective,
+        ),
         "domains": {},
     }
     domains_arr = np.asarray(domains)
@@ -40,5 +50,7 @@ def fit_domain_aware_calibration(
             labels[mask],
             output_dir / f"domain_{domain}",
             ece_gate=ece_gate,
+            method=method,
+            objective=objective,
         )
     return state

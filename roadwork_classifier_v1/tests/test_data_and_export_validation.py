@@ -118,7 +118,18 @@ def test_fit_temperature_and_threshold_supports_focal_and_enhanced(tmp_path) -> 
     assert focal["method"] == "focal_temperature"
     assert 0.0 <= focal["ece_after"] <= 1.0
     assert enhanced["method"] == "enhanced"
-    assert enhanced["selected_method"] in {"temperature", "focal_temperature"}
+    assert enhanced["selected_method"] in {"temperature", "focal_temperature", "platt"}
+
+
+def test_fit_temperature_and_threshold_supports_platt(tmp_path) -> None:
+    logits = torch.tensor([[2.0, 0.2], [0.1, 2.4], [1.2, 0.9], [0.3, 1.3]], dtype=torch.float32).numpy()
+    labels = torch.tensor([0, 1, 0, 1], dtype=torch.long).numpy()
+
+    state = fit_temperature_and_threshold(logits, labels, tmp_path / "platt", method="platt")
+
+    assert state["method"] == "platt"
+    assert "coef" in state and "intercept" in state
+    assert 0.0 <= state["ece_after"] <= 1.0
 
 
 def test_selective_tta_stable_mean_skips_conflicting_view() -> None:
@@ -136,6 +147,7 @@ def test_selective_tta_stable_mean_skips_conflicting_view() -> None:
             enabled=True,
             aggregate="stable_mean_logits",
             confidence_skip=1.01,
+            min_view_mcc_delta=0.002,
             views=[
                 SimpleNamespace(name="base", resolution=8, transform="identity"),
                 SimpleNamespace(name="flip", resolution=8, transform="horizontal_flip"),
@@ -144,4 +156,26 @@ def test_selective_tta_stable_mean_skips_conflicting_view() -> None:
     )
     image = torch.zeros(8, 8, 3, dtype=torch.uint8).numpy()
     logits = aggregate_selective_tta(DummyModel(), image, config)
+    assert torch.allclose(logits, torch.tensor([[0.0, 4.0]]))
+
+
+def test_selective_tta_respects_allowed_view_names() -> None:
+    class DummyModel:
+        def __call__(self, *, pixel_values):
+            return SimpleNamespace(logits=torch.tensor([[0.0, 4.0]]))
+
+    config = SimpleNamespace(
+        tta=SimpleNamespace(
+            enabled=True,
+            aggregate="stable_mean_logits",
+            confidence_skip=1.01,
+            min_view_mcc_delta=0.002,
+            views=[
+                SimpleNamespace(name="base", resolution=8, transform="identity"),
+                SimpleNamespace(name="flip", resolution=8, transform="horizontal_flip"),
+            ],
+        )
+    )
+    image = torch.zeros(8, 8, 3, dtype=torch.uint8).numpy()
+    logits = aggregate_selective_tta(DummyModel(), image, config, allowed_view_names={"base"})
     assert torch.allclose(logits, torch.tensor([[0.0, 4.0]]))

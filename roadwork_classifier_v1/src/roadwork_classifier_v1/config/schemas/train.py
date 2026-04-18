@@ -67,11 +67,12 @@ class EMAConfig(BaseModel):
 
 
 class SoupConfig(BaseModel):
-    method: Literal["none", "uniform", "greedy"] = "none"
+    method: Literal["none", "uniform", "greedy", "similarity_greedy"] = "none"
     top_k: int = Field(default=8, ge=1)
     objective: Literal["natix_reward", "mcc"] = "natix_reward"
     fallback_objective: Literal["mcc", "balanced_accuracy"] = "mcc"
     candidate_source: Literal["stage_candidates", "ema_candidates"] = "stage_candidates"
+    similarity_min_cosine: float = Field(default=0.98, ge=-1.0, le=1.0)
 
 
 class AugmentationConfig(BaseModel):

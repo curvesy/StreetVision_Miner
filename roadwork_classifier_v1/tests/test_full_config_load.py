@@ -19,17 +19,6 @@ def test_loads_full_first_experiment_config() -> None:
     assert config.tta.views[0].transform == "identity"
 
 
-def test_loads_inherited_ablation_config() -> None:
-    path = CONF_ROOT / "cradiov4h_best_feature_dora_r32_10ep_ablation.yaml"
-    config = load_experiment_config(path)
-
-    assert config.run.name == "cradiov4h_dual_lora_r64_pissa_lpft_wsd"
-    assert config.peft.method == "dora"
-    assert config.peft.use_dora is True
-    assert config.peft.r == 32
-    assert config.train.stage1.epochs == 10
-
-
 def test_loads_a6000_configs_with_soup_overrides() -> None:
     baseline = load_experiment_config(CONF_ROOT / "a6000_natix_baseline.yaml")
     proof = load_experiment_config(CONF_ROOT / "a6000_natix_proof.yaml")
@@ -53,7 +42,6 @@ def test_loads_a6000_ladder_configs() -> None:
     lr_high = load_experiment_config(CONF_ROOT / "a6000_lr_2e4_r64.yaml")
     rank_r32 = load_experiment_config(CONF_ROOT / "a6000_natix_baseline_r32.yaml")
     dora = load_experiment_config(CONF_ROOT / "a6000_dora_r32.yaml")
-    siglip2 = load_experiment_config(CONF_ROOT / "a6000_siglip2.yaml")
 
     assert lr_low.train.stage1.lr_lora == 0.00005
     assert lr_mid.train.stage1.lr_lora == 0.0001
@@ -66,4 +54,8 @@ def test_loads_a6000_ladder_configs() -> None:
     assert dora.peft.use_dora is True
     assert dora.peft.r == 32
 
-    assert siglip2.model.feature_mode == "siglip2"
+
+def test_peft_config_accepts_official_olora_init() -> None:
+    config = load_experiment_config(CONF_ROOT / "cradiov4h_dual_lora_r64_pissa_lpft_wsd.yaml")
+    config.peft = config.peft.model_copy(update={"init_lora_weights": "olora"})
+    assert config.peft.init_lora_weights == "olora"

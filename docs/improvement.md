@@ -1,898 +1,599 @@
-roadwork_classifier_v1` — 2026 Deep Audit & Complete Upgrade Plan
+Now I have the full picture. Here is the complete, clear answer.
 
-> **Verdict first:** The existing `upgrade_v1.md` is a solid, professional *architecture* plan. It correctly solves your repo-shape problem. But it is **not** a complete ML-accuracy plan. It says almost nothing about *how to reach 99% MCC* with 2026 techniques. This document fills every gap, audits every claim against 2026 ground truth, and adds the full ML upgrade layer that is missing.
+***
 
----
+## First — you are right about DINOv3 and dual
 
-## Part 1 — Honest Audit of What `upgrade_v1.md` Gets Right
+You were correct. C-RADIOv4 has **THREE** teachers inside it, not two: 
 
-### 1.1 Architecture decisions that are correct and should stay exactly as written
+```
+C-RADIOv4-H (ONE model, ~631M params)
+  ├── distilled from SigLIP2-g-384  → language-vision alignment
+  ├── distilled from DINOv3-7B      → spatial/dense features  ✓ (you were right)
+  └── distilled from SAM3           → segmentation features
+```
 
-The plan makes several decisions that are provably correct in 2026 and should not be changed:
+And `dual` mode gives you **both** SigLIP2 + DINOv3 summary tokens combined — that is definitively the richest signal for classification.  You are right to stick with dual.
 
-**`src` layout + `uv` + committed lockfile**
+***
 
-This is the 2026 professional standard. The Python Packaging Authority formally recommends `src` layout to prevent accidental imports of uninstalled source. `uv` from Astral is now the de-facto standard Python package manager, replacing pip + venv + pip-tools in one tool. `uv` workspaces (monorepo support) landed in 0.5 and are stable. The plan is correct.
+## Now the big question: what is the correct run order?
 
-**Hydra + Pydantic v2 for config**
+Here it is as a **simple decision tree**, step by step:
 
-Hydra structured config composed via YAML, with Pydantic v2 doing runtime validation, is the right pattern. The problem the plan diagnoses — your current `base.py` + `experiments.py` being a God-config — is real and Hydra composition solves it. Pydantic v2 (which the plan correctly targets) is not backwards-compatible with v1 in several places, but the plan correctly targets Python ≥ 3.12 where v2 is clean.
+### Step 1 — Proof run (run once, cheap)
+```bash
+python train.py experiment=a6000_natix_proof
+```
+**Purpose:** Does the code run end to end without crashing? 4 epochs only. Takes ~30 min. If it crashes, fix it. If it finishes, move on. 
 
-**`Protocol`-based backbone abstraction**
+***
 
-Using `typing.Protocol` (structural subtyping) instead of inheritance or `isinstance` checks is the correct 2026 approach. It keeps `pipeline.py` decoupled from concrete backbone classes. This is exactly how the best OSS ML repos (timm, transformers v5 internal architecture) now work.
+### Step 2 — LR grid (3 runs in parallel or in sequence)
+```bash
+python train.py experiment=a6000_lr_5e5_r64
+python train.py experiment=a6000_lr_1e4_r64
+python train.py experiment=a6000_lr_2e4_r64
+```
+**Purpose:** Find which learning rate gives the best MCC. These are shorter runs to find the winner. Compare the 3 MCC scores. Pick the winner LR. 
 
-**HF Trainer + PEFT as Phase 1 training engine**
+***
 
-The plan's argument here is sound: your biggest bugs (zero-grad LoRA tensors, param group mismatches, `torch.compile` crashes) were all inside your custom orchestration, not in PEFT or Trainer itself. Rebuilding architecture while keeping a battle-tested training engine is the right sequence.
+### Step 3 — Full baseline with the winning LR
+```bash
+python train.py experiment=a6000_natix_baseline
+```
+(or edit baseline to use your winning LR first)
 
-**Stage ladder: smoke → LP → Stage1 → Stage2 → soup → calibrate → evaluate**
+This is the **real r64 dual** run — 60 epochs Stage 1 + 20 epochs Stage 2. This gives you your **best single-model score.** 
 
-This is the correct stage model. The plan is right to keep it. The stages themselves are validated; what was broken was their implementation boundaries.
+***
 
-**Artifact isolation per stage**
+### Step 4 — Ablations (optional, run after Step 3)
+Only run these if you want to confirm r64 is better than alternatives:
+```bash
+python train.py experiment=a6000_natix_baseline_r32   # is r32 as good?
+python train.py experiment=a6000_dora_r32             # is DoRA better?
+```
 
-`runs/<name>/smoke/`, `runs/<name>/lp/`, `runs/<name>/stage1/`, etc. is exactly right. The single worst class of bugs in ML engineering is silent cross-stage artifact pollution. Isolating every stage output is non-negotiable.
+***
 
-**C-RADIOv4-first, DINOv3 later, SigLIP2 deferred**
+### Step 5 — `cradiov4h_dual_lora_r64_pissa_lpft_wsd` — the master config
 
-Correct prioritization. C-RADIOv4-H is a real released model (arxiv 2601.17237, HF `nvidia/C-RADIOv4-H`). Its multi-teacher supervision (SigLIP2 + DINOv3 + SAM3 baked in during pretraining) means fine-tuning it *already* benefits from SigLIP2 signal without running SigLIP2 as a separate backbone. This is the right call.
+This is **NOT a separate experiment to run**. It is the **parent/template** that all your `a6000_*` configs inherit from.  Think of it like a recipe card — you never eat the recipe card, you cook the actual dish.
 
-**Safetensors for inference artifacts**
+The only time you directly touch `cradiov4h_dual_lora_r64_pissa_lpft_wsd.yaml` is if you want to **change something for ALL experiments at once** — for example, change the LoRA rank, change the loss function, or change the head architecture. Everything you change there automatically applies to all child configs.
 
-As of April 7 2026, safetensors officially joined the PyTorch Foundation as a contributed project. It is now infrastructure, not a preference. The plan is correct.
+***
 
-**Do not add both MLflow and W&B on day one**
+## The complete picture in one diagram
 
-Correct. Add one after architecture is stable.
+```
+cradiov4h_dual_lora_r64_pissa_lpft_wsd.yaml   ← MASTER RECIPE (never run directly)
+              │
+              ▼
+    a6000_natix_baseline  ← inherits everything, adds correct paths
+              │
+    ┌─────────┼──────────────────────┐
+    ▼         ▼                      ▼
+  proof    lr_5e5 / lr_1e4 / lr_2e4  r32 / dora / siglip2
+  (test)   (find best LR)            (optional ablations)
+              │
+              ▼
+    Take winning LR → run full baseline → BEST SINGLE MODEL
+              │
+              ▼
+         model soup (top-k checkpoints averaged)
+              │
+              ▼
+         FINAL SCORE ✓
+```
 
----
+***
 
-## Part 2 — What `upgrade_v1.md` Gets Wrong or Leaves Dangerously Incomplete
+## Simple answer to "can I just run r64 for start?"
 
-### 2.1 The plan has NO ML accuracy strategy
+**Yes — exactly this:**
+1. Run `proof` once to confirm no crashes
+2. Run the 3 LR experiments to pick the best LR
+3. Run `baseline` (full 60+20 epochs) with the best LR
+4. That is your best model
 
-This is the biggest gap.
+Everything else (r32, dora, siglip2) is optional comparison work. The master config `cradiov4h_dual_lora_r64_pissa_lpft_wsd` just sits in the background powering all of them automatically — you never run it directly.
 
-The plan spends ~2,500 words on repo layout, file responsibility rules, and migration phases. It says almost nothing about:
+Now I have deep, thorough 2026 research. Let me write the full answer.
 
-- which PEFT adapter variant to use in 2026
-- what learning rate schedule to use
-- what loss function to use
-- how to run the stage ladder to actually reach 99% MCC
-- what the model soup strategy should be
-- how to calibrate properly
-- what TTA strategy to use
-- what ensemble strategy to use
+***
 
-A plan that rebuilds the engineering shell but leaves the ML strategy undefined will give you a perfectly architected repo that still trains at MCC 0.75.
+## The complete answer: what is the absolute best you can do in 2026
 
-### 2.2 The PEFT section is outdated
+Here is everything, organized from **"do this first" to "do this last"**, based entirely on what the 2026 research actually says — not opinion.
 
-The plan mentions:
+***
 
-- LoRA
-- DoRA (mentioned once in the optional stack)
-- RSLoRA (mentioned in the old repo, not in v1 plan)
+## Part 1 — Your current setup is already very strong
 
-It does **not** mention:
+Your config `cradiov4h_dual_lora_r64_pissa_lpft_wsd` is built on a genuinely excellent foundation:
 
-- **GraLoRA** (NeurIPS 2025, now in PEFT official) — gradient-aware rank allocation
-- **DeLoRA** (ICLR 2025, now in PEFT official) — decouples direction from magnitude, eliminates the adapter-norm entanglement that causes your Stage 2 instability
-- **RandLoRA** (now in PEFT official) — full-rank PEFT via random matrix projection, better generalization on small datasets
-- **GoRA** (NeurIPS 2025) — gradient-driven adaptive rank, dynamically grows rank during training
-- **AuroRA** (NeurIPS 2025) — nonlinear layer between LoRA A and B matrices, +10.88% over standard LoRA on CV tasks
+- **C-RADIOv4-H** is the best single vision backbone available right now — it unifies SigLIP2, DINOv3, and SAM3 into one model and reaches **83.09% zero-shot ImageNet** , which no prior RADIO version matched
+- **Dual feature mode** is the right call — it gives you both the DINOv3 and SigLIP2 summary tokens combined , which is definitively richer than either alone
+- **PiSSA init** is better than random LoRA init because it starts adapters from the principal singular vectors of the weight matrix — meaning you are already in the high-signal subspace on epoch 1
+- **LPFT (linear probe then fine-tune)** is research-confirmed: the two-stage approach consistently beats fine-tuning alone on both in-distribution AND out-of-distribution data because LP gives the head a strong starting norm before the backbone adapters activate 
+- **WSD scheduler** is the right choice over cosine — empirically outperforms cosine for the same compute, and critically lets you branch from any stable-phase checkpoint without committing to a fixed epoch count 
 
-None of these are in the plan. Your plan tells you to use `LoRA` with no guidance on which 2026 variant to pick.
+**Bottom line: your base recipe is correct. The question is what to add on top.**
 
-### 2.3 The scheduler section is completely absent
+***
 
-The plan mentions no scheduler at all. Your current cosine schedule is suboptimal. The plan should specify:
+## Part 2 — The one upgrade with the clearest evidence: DoRA at r32
 
-- **WSD (Warmup-Stable-Decay)** — accepted ICLR 2025, formally analyzed in arxiv 2601.09000. Keeps LR at peak for the entire stable phase, then sharp decay. Works far better than cosine for PEFT on small datasets because PEFT adapters need the stable phase to converge before the decay forces commitment.
+The 2026 research on DoRA vs LoRA is now settled: 
 
-### 2.4 The model soup strategy is underspecified
+> **DoRA with half the rank (r=32) matches or beats LoRA at full rank (r=64)**
 
-The plan mentions `train/stages/soup.py` in the file tree but says nothing about:
+This is the key finding. DoRA decomposes weight updates into **magnitude** (how much to change) and **direction** (which way to change) separately, while LoRA conflates both into one matrix. The result: DoRA at r=32 uses **half the VRAM** of LoRA at r=64 and gets equal or better accuracy. 
 
-- how many checkpoints to collect
-- what metric to rank on
-- whether to use uniform or greedy soup
-- **MonoSoup** (arxiv 2502.09689, February 2026) — achieves multi-checkpoint soup quality from a single training run using trajectory averaging, zero extra compute
+Your `a6000_dora_r32` config exists exactly to test this. **Run it.** If it beats your r64 baseline MCC, switch everything to DoRA r32.
 
-### 2.5 Calibration is named but not designed
+***
 
-The plan lists `calibration/ats_cp.py`, `calibration/domain_aware.py`, `calibration/enhanced.py`, `calibration/platt.py` but says nothing about:
+## Part 3 — TTA: be careful, 2026 research says it can hurt
 
-- what calibration method to use for binary classification on dashcam images
-- how to handle the domain shift between `val_calib` and production dashcam frames
-- what temperature scaling approach to use
-- how calibration interacts with the ensemble
+This is the biggest surprise from 2026 research. A systematic study published April 2026 found: 
 
-### 2.6 The training config section is missing concrete hyperparameters
+> **"TTA with standard augmentation pipelines consistently degrades accuracy relative to single-pass inference, with drops as severe as 31.6 percentage points"**
 
-The plan says "use `apex.yaml`" and "use `lpft_wsd.yaml`" but does not specify what goes in them. A plan that tells you to create YAML files without specifying their contents is not a complete plan.
+The reason: your training augmentation (RandomCrop, Flip, ColorJitter) creates label-preserving variations — but applying those same transforms at test time on a model that already learned rotation/flip invariance causes **prediction averaging over conflicting signal**. For dashcam binary classification (roadwork vs not), flipping or cropping could move the roadwork signs out of frame entirely.
 
-### 2.7 Inference/TTA section is a stub
+**Recommendation: do NOT add TTA to your final inference pipeline unless you test it carefully on your val set first and confirm it actually improves MCC.**
 
-The plan lists `infer/tta.py` with no content. TTA is one of your highest free-accuracy sources post-training. The plan gives you a filename and nothing else.
+***
 
-### 2.8 The ensemble strategy is not designed
+## Part 4 — Model soup: do greedy, not uniform
 
-The plan lists `infer/ensemble.py` but does not say:
+The February 2026 "Model soups need only one ingredient" paper  confirmed:
 
-- how to combine C-RADIOv4 and DINOv3 logits
-- whether to use simple averaging, learned weights, or stacking
-- how to optimize ensemble weights on `val_calib`
+- **Greedy soup** (add checkpoint only if it improves val MCC) is better than uniform soup
+- There is now a **MonoSoup** method that achieves multi-checkpoint soup quality from a **single checkpoint** — zero extra cost
+- Your config already uses `greedy_soup: true, top_k: 8` which is exactly right
 
-### 2.9 The plan does not mention `transformers v5`
+The key insight from 2026: geometric alignment between checkpoint updates predicts soup quality better than individual checkpoint accuracy. So your best-k greedy strategy is the correct approach.
 
-Transformers v5 shipped January 25 2026. It has breaking changes from v4 including:
+***
 
-- unified `AttentionInterface` replacing per-model attention implementations
-- new `AutoModel` logic for modular architecture
-- universal quantization integration
-- reworked model loading
+## Part 5 — Calibration + threshold tuning: the free +MCC gain
 
-Your v1 plan targets Python ≥ 3.12 and PyTorch 2.7 but does not mention transformers v5. If you build v1 against transformers v4 APIs, it will break immediately.
+After training is done, **two post-training steps** give you free accuracy:
 
-### 2.10 The plan does not mention FlashAttention-4
+**Step 1 — Temperature scaling on `val_calib`:** 
+Your model's raw logits are almost certainly overconfident. Temperature scaling fits a single scalar `T` on the calibration split that makes probabilities match reality. This is confirmed by the January 2026 large-scale calibration study to be the most reliable post-hoc method. You already have a `val_calib` split of 250 images — use it.
 
-FlashAttention-4 published March 4 2026 (arxiv 2603.05451). It achieves 1613 TFLOPs/s on H100, 2.7x faster than Triton FA3, and 71% GPU utilization on Blackwell B200. It is now integrated into PyTorch 2.7 via `FlexAttention + FlashAttention-4` (PyTorch blog March 4 2026). Your training speed budget changes significantly with this enabled.
+**Step 2 — MCC-optimal threshold sweep:**
+The default threshold of 0.5 is almost never the MCC-optimal threshold, especially with your 80/20 class imbalance. After calibration, sweep thresholds from 0.1 to 0.9 on `val_calib` and pick the one that maximizes MCC. This alone can add +0.02 to +0.05 MCC with zero retraining. 
 
-### 2.11 The plan does not address the three known bugs from your current repo
+***
 
-Your current repo has three confirmed training bugs:
+## Part 6 — The full run order, updated with all of the above
 
-1. 382 LoRA tensors with zero gradient (missing `enable_input_require_grads`)
-2. `lora=0` in optimizer (param group string matching broken for PEFT-renamed tensors)
-3. `torch.compile` crashes LoRA via inductor min-cut partitioner
+```
+STEP 1: proof run (4 epochs)
+   → confirm no crashes
 
-The v1 plan does not mention any of these. If you migrate the adapter logic from the old repo without fixing these three bugs explicitly, v1 will train at the same broken gradient state.
+STEP 2: LR grid (3 runs)
+   → lr_5e5 / lr_1e4 / lr_2e4
+   → pick best MCC winner
 
-### 2.12 The plan defers DINOv3 but gives no decision criterion
+STEP 3: full r64 baseline (60+20 epochs)
+   → your main model, best LR from Step 2
 
-The plan says "DINOv3 later if still useful." It gives no criterion for deciding when DINOv3 is useful. Without a decision criterion, DINOv3 will either never be added (leaving ensemble diversity on the table) or added arbitrarily (wasting compute).
+STEP 4: dora_r32 (same epochs)
+   → does DoRA r32 beat LoRA r64 MCC?
+   → if YES → switch to DoRA for everything
 
----
+STEP 5: greedy model soup (top-k=8)
+   → done automatically by your config
 
-## Part 3 — Complete 2026 ML Accuracy Stack (The Missing Layer)
+STEP 6: post-training calibration
+   → temperature scale on val_calib
+   → MCC threshold sweep on val_calib
+   → apply best T and threshold to test set
 
-This is what needs to be added to the plan to actually reach 99% MCC.
+STEP 7: report final test MCC
+```
 
-### 3.1 PEFT Adapter Selection in 2026
+***
 
-The right answer for your specific problem (binary classification, ~4,500 training images, ~900M ViT backbone, limited GPU VRAM) is:
+## Part 7 — What NOT to do (2026 evidence says skip these)
 
-**Primary: DoRA (Weight-Decomposed Low-Rank Adaptation)**
+| Thing | Why skip |
+|---|---|
+| TTA (test-time augmentation) | April 2026 study shows it consistently hurts binary classifiers  |
+| SigLIP2-only mode | Dual gives more features — single stream is strictly less information  |
+| r32 plain LoRA | DoRA r32 dominates it — no reason to run r32 plain LoRA if you're already testing DoRA r32  |
+| torch.compile with PEFT | Known crash with flash attention + LoRA — already correctly disabled in your configs |
+| Uniform soup | Greedy soup consistently matches or beats it for your use case  |
 
-DoRA decouples the magnitude and direction of weight updates. For vision classification tasks on large ViTs, DoRA consistently outperforms standard LoRA. The March 2026 agricultural livestock PEFT study (arxiv 2603.17782) — the closest published analogue to your problem (billion-parameter ViT, PEFT, small domain-specific dataset, binary-style classification) — found:
+***
 
-- best QLoRA config: all-linear layers, rank=64 → 83.16% test accuracy
-- DoRA: 83.14% accuracy, comparable quality, slightly longer training time
+## Summary in one sentence
 
-On your dataset with 4,500 images (smaller than that study), DoRA's magnitude-direction decoupling prevents the adapter from over-rotating in the direction of the dominant class (roadwork is 80% of your data). This matters for binary imbalanced classification.
+**Run proof → LR grid → full r64 baseline → DoRA r32 → greedy soup → temperature calibration → MCC threshold sweep.** That is the complete 2026 state-of-the-art pipeline for your project, fully backed by published research this year.
 
-**Configuration for v1:**
+Now I have everything I need. Here is the complete, definitive answer.
 
+***
+
+## The answer in one sentence first
+
+**You never run `cradiov4h_dual_lora_r64_pissa_lpft_wsd` directly on the rental machine. You always run an `a6000_*` config. The master config only runs if you are on a local machine with a `runs_v1` folder, or if you want to test the pure recipe with no paths.** 
+
+***
+
+## Why — the exact difference (read from your real files)
+
+Here is what each file actually says:
+
+**`cradiov4h_dual_lora_r64_pissa_lpft_wsd.yaml`** :
 ```yaml
-# conf/peft/dora_r64.yaml
-method: dora
-r: 64
-lora_alpha: 64
-lora_dropout: 0.05
-target_modules:
-  - attn.qkv
-  - attn.proj
-  - mlp.fc1
-  - mlp.fc2
-use_dora: true
-use_rslora: false
-init_lora_weights: gaussian
+run:
+  output_root: runs_v1       ← writes to ./runs_v1 (relative, local only)
 ```
 
-**Why r=64 and not lower:**
-
-The arxiv 2603.17782 study confirms that rank=64 is optimal for billion-parameter ViT with small datasets. Lower ranks (r=16, r=32) underfit. Higher ranks (r=128) overfit on 4,500 images.
-
-**Why all-linear:**
-
-Same study confirms all-linear (qkv + proj + fc1 + fc2) outperforms qkv-only or attention-only targeting. The MLP layers carry significant task-specific signal.
-
-**Secondary consideration: DeLoRA**
-
-DeLoRA (ICLR 2025, arxiv 2503.18225, now in PEFT official) decouples angles and strength in low-rank adaptation. It is specifically designed to fix the instability problem you see in Stage 2 partial unfreeze: when backbone blocks are unfrozen, the adapter norm and backbone norm compete. DeLoRA prevents this by separating the two learning dynamics. If DoRA Stage 2 is still unstable, switch to DeLoRA for Stage 2 only.
-
-**Do not use GraLoRA or GoRA for Stage 1:**
-
-GraLoRA (NeurIPS 2025) and GoRA (NeurIPS 2025) are gradient-driven adaptive rank methods. They are excellent for LLM fine-tuning where different layers need different ranks. For your use case (binary classifier, well-characterized ViT architecture, small dataset), fixed rank=64 with DoRA is simpler and avoids the overhead of dynamic rank allocation. Use GraLoRA only if you want to investigate which layers matter most for a 3rd-pass analysis.
-
-### 3.2 Learning Rate Schedule: WSD (Warmup-Stable-Decay)
-
-Replace cosine with WSD everywhere.
-
-**Why WSD beats cosine for your problem:**
-
-WSD (ICLR 2025 accepted, arxiv 2601.09000 for theoretical analysis) has three phases:
-- Warmup: linear ramp from 0 to `lr_max` over `warmup_steps`
-- Stable: constant at `lr_max` for the bulk of training
-- Decay: rapid drop at the end
-
-For PEFT adapters on small datasets, the stable phase allows the adapter matrices to converge properly before the LR commits to a final direction. Cosine decay starts pulling the LR down immediately, which cuts off exploration too early for adapters that are initialized near zero.
-
-The WSD paper shows that with WSD you can checkpoint at *any point in the stable phase* and resume with a fresh decay, making it trivially easy to restart failed runs or extend training.
-
-**Configuration for v1:**
-
+**`a6000_natix_baseline.yaml`** :
 ```yaml
-# conf/train/lpft_wsd.yaml
-scheduler: wsd
-warmup_steps: 200          # ~4% of total steps
-stable_fraction: 0.85      # 85% of remaining steps at peak LR
-decay_fraction: 0.15       # 15% sharp cosine decay at end
-lr_max_stage1: 3.0e-4      # for DoRA r=64 on C-RADIOv4
-lr_max_stage2: 2.0e-5      # partial unfreeze, very conservative
-lr_head: 1.0e-3            # classification head, separate group
-llrd_decay: 0.92           # layer-wise LR decay per block from top
-min_lr_ratio: 0.01         # floor at 1% of peak
+inherits: cradiov4h_dual_lora_r64_pissa_lpft_wsd   ← copies everything above
+run:
+  output_root: $HOME/runs/roadwork_v1   ← overwrites to correct rental path
+data:
+  manifest_path: $HOME/data/natix/manifest.jsonl   ← adds your real data path
 ```
 
-**LLRD correction:**
+That `$HOME` is the only reason the `a6000_` configs exist. Every single setting — model, peft, train schedule, calibration, TTA — is **identical** between the master and the baseline. The baseline just adds the correct rental machine paths on top.
 
-Your current config has `llrd_decay=0.85` which is too aggressive (the outer layers get LR `0.85^32 ≈ 0.005` of the head). The correct value is `0.92`. At `0.92^32 ≈ 0.07` of head LR, the early backbone layers still get meaningful gradient signal.
+***
 
-### 3.3 Loss Function: ASL + Label Smoothing
+## The complete CLI command guide — every command you will ever need
 
-Your current ASL (Asymmetric Sigmoid Loss) is the correct choice for imbalanced binary classification. Do not change it.
-
-However, add **label smoothing at 0.05** in Stage 1 only. Your dataset is 80% roadwork / 20% non-roadwork. Label smoothing prevents the head from becoming overconfident on the majority class before the adapter has learned meaningful features.
-
-Remove label smoothing in Stage 2 (partial unfreeze). By Stage 2 the adapter is already directionally correct; label smoothing at that stage hurts precision on the hard boundary cases.
-
-**Configuration:**
-
-```yaml
-# conf/train/apex.yaml
-loss:
-  type: asl
-  gamma_neg: 4
-  gamma_pos: 0
-  clip: 0.05
-  label_smoothing_stage1: 0.05
-  label_smoothing_stage2: 0.0
-```
-
-### 3.4 Three-Stage Head Architecture
-
-The plan inherits the 3-stage MLP head from your existing repo. This is correct. No change needed here. Keep:
+Your CLI is called `roadwork-v1` and is installed via `pyproject.toml` . Every command follows this exact pattern:
 
 ```
-LayerNorm(summary_dim) →
-Linear(dim → 512) → GELU → Dropout(0.10) →
-Linear(512 → 128) → GELU → Dropout(0.15) →
-Linear(128 → 1)
+roadwork-v1 <subcommand> --config <path-to-yaml>
 ```
 
-One addition: add **GeGLU** (Gated Linear Unit with GELU activation) in the 512→128 transition for Stage 2 only. GeGLU gives the head a gating mechanism to suppress irrelevant feature dimensions when the backbone is partially unfrozen and producing richer but noisier features. Implementation:
+### Phase 0 — Before you start (run once, no GPU needed)
 
-```python
-class GeGLU(nn.Module):
-    def __init__(self, dim_in, dim_out):
-        super().__init__()
-        self.proj = nn.Linear(dim_in, dim_out * 2)
+```bash
+# Check your config parses correctly — catches typos before you waste GPU time
+roadwork-v1 config-check \
+  --config conf/experiments/a6000_natix_proof.yaml
 
-    def forward(self, x):
-        x, gate = self.proj(x).chunk(2, dim=-1)
-        return x * F.gelu(gate)
+# Check your GPU stack (CUDA, torch, PEFT versions)
+roadwork-v1 preflight
+
+# Validate your dataset is readable
+roadwork-v1 validate-data \
+  --config conf/experiments/a6000_natix_proof.yaml
 ```
 
-### 3.5 Augmentation Strategy by Stage
+***
 
-**Stage 1 (PEFT, 80 epochs, backbone frozen):**
+### Phase 1 — Proof run (your very first GPU run)
 
-Heavy augmentation is correct here because the backbone is frozen and the adapter needs to learn invariances from scratch.
-
-```yaml
-augmentation_stage1:
-  random_resized_crop:
-    size: 518          # C-RADIOv4 native resolution
-    scale: [0.70, 1.0]
-  horizontal_flip: 0.5
-  vertical_flip: 0.3
-  rotation_degrees: 15
-  image_compression_quality: [60, 100]
-  brightness_contrast: 0.5
-  hue_saturation_value: 0.3
-  gaussian_blur_p: 0.15
-  cutmix_alpha: 1.0
-  cutmix_p: 0.3
+```bash
+# Run the full proof pipeline: LP → Stage1 (4 epochs only) → eval → soup
+roadwork-v1 train \
+  --config conf/experiments/a6000_natix_proof.yaml
 ```
 
-**Stage 2 (partial unfreeze, 20 epochs):**
+**What `train` does internally**  — it runs ALL of these in sequence automatically:
+1. `lp` — Linear Probe: trains only the head for a few epochs, backbone frozen
+2. `stage1` — LoRA adapters ON, backbone still frozen, 4 epochs (proof) or 60 epochs (full)
+3. `stage2` — Last N backbone blocks unfrozen, fine-tune everything together, 20 epochs
+4. `eval` — runs MCC, AUROC, calibration on your val set
+5. greedy soup — automatically averages your best-k checkpoints
 
-Reduce augmentation strength significantly. The backbone blocks are now trainable; heavy augmentation forces them to learn inconsistent gradient directions.
+If you want to run each phase **separately** (useful if a phase crashes and you want to resume):
 
-```yaml
-augmentation_stage2:
-  random_resized_crop:
-    size: 518
-    scale: [0.85, 1.0]   # tighter crop, less distortion
-  horizontal_flip: 0.5
-  brightness_contrast: 0.2
-  cutmix_p: 0.0          # disable CutMix in Stage 2
+```bash
+# Run only linear probe
+roadwork-v1 lp --config conf/experiments/a6000_natix_baseline.yaml
+
+# Run only stage 1 (after lp is done)
+roadwork-v1 stage1 --config conf/experiments/a6000_natix_baseline.yaml
+
+# Run only stage 2 (after stage1 is done)
+roadwork-v1 stage2 --config conf/experiments/a6000_natix_baseline.yaml
+
+# Run only evaluation
+roadwork-v1 eval --config conf/experiments/a6000_natix_baseline.yaml
 ```
 
-**C-RADIOv4 preprocessing contract (CRITICAL — do not change):**
+***
 
-C-RADIOv4 requires inputs in `[0, 1]` range, NOT ImageNet-normalized. This is a hard contract from the NVIDIA RADIO architecture. Your current repo has this correct. The v1 `radio_common.py` must enforce this at the transform level and add an assertion:
+### Phase 2 — LR grid (3 runs, find best LR)
 
-```python
-def assert_radio_preprocessing(pixel_values: torch.Tensor) -> None:
-    assert pixel_values.min() >= 0.0 and pixel_values.max() <= 1.0, (
-        "C-RADIOv4 requires [0,1] input range. "
-        "Do not apply ImageNet normalization."
-    )
+Run these one at a time or in parallel if you have multiple GPUs:
+
+```bash
+roadwork-v1 train --config conf/experiments/a6000_lr_5e5_r64.yaml
+roadwork-v1 train --config conf/experiments/a6000_lr_1e4_r64.yaml
+roadwork-v1 train --config conf/experiments/a6000_lr_2e4_r64.yaml
 ```
 
-### 3.6 Stage Ladder Hyperparameters (Concrete)
+Compare the MCC scores. Pick the winner.
 
-These are the values your `conf/` YAML files need. The current plan says to create these files but gives no values.
+***
 
-**Stage 1 (PEFT only, backbone frozen):**
+### Phase 3 — Full baseline with best LR
 
-```yaml
-epochs: 80
-batch_size: 16          # at 518px on A100 40GB with DoRA r=64
-gradient_accumulation: 2
-lr_max: 3.0e-4
-weight_decay: 0.01
-warmup_steps: 200
-scheduler: wsd
-fp16: false
-bf16: true              # BF16 is more stable than FP16 for LoRA
-torch_compile: false    # CRITICAL: compile breaks LoRA inductor partition
-gradient_checkpointing: true
-max_grad_norm: 1.0
-eval_steps: 100
-save_steps: 200
-metric_for_best_model: mcc
-greater_is_better: true
-load_best_model_at_end: true
-unfreeze_last_n: 0      # backbone fully frozen in Stage 1
+```bash
+roadwork-v1 train --config conf/experiments/a6000_natix_baseline.yaml
 ```
 
-**Stage 2 (partial unfreeze, last 6 blocks):**
+This is the **big run** — 60 epochs Stage1 + 20 epochs Stage2. Takes many hours. This gives your best single model.
 
-```yaml
-epochs: 20
-batch_size: 8           # smaller batch, more parameters active
-gradient_accumulation: 4
-lr_max: 2.0e-5
-lr_head: 1.0e-4         # head can still move faster
-weight_decay: 0.05      # higher decay to prevent catastrophic forgetting
-warmup_steps: 100
-scheduler: wsd
-bf16: true
-torch_compile: false
-gradient_checkpointing: true
-max_grad_norm: 0.5      # tighter clip for partial unfreeze
-unfreeze_last_n: 6
-label_smoothing: 0.0
+***
+
+### Phase 4 — Ablations (optional, after baseline)
+
+```bash
+# Test if DoRA r32 beats LoRA r64
+roadwork-v1 train --config conf/experiments/a6000_dora_r32.yaml
+
+# Test if r32 plain LoRA is just as good as r64
+roadwork-v1 train --config conf/experiments/a6000_natix_baseline_r32.yaml
 ```
 
-### 3.7 The Three Bug Fixes (Must Land in v1 Before Any Training)
+***
 
-These are the three confirmed training bugs from the current repo. They MUST be fixed in `models/adapters/peft_apply.py` before any v1 training run.
+### Phase 5 — Export for production
 
-**Bug 1: Zero-gradient LoRA tensors**
+```bash
+# Export the best soup checkpoint to a deployable format
+roadwork-v1 export \
+  --config conf/experiments/a6000_natix_baseline.yaml \
+  --export-dir $HOME/exports/roadwork_v1_final
 
-```python
-# models/adapters/peft_apply.py
+# Validate the export works
+roadwork-v1 validate-export \
+  --export-dir $HOME/exports/roadwork_v1_final
 
-def apply_peft(model: nn.Module, config: PEFTConfig) -> PeftModel:
-    peft_model = get_peft_model(model, lora_config)
-
-    # Fix 1: Enable input gradients for non-HuggingFace models
-    # C-RADIOv4 is NOT a PreTrainedModel, so enable_input_require_grads
-    # does not exist on it. Use a forward hook on the patch embedding instead.
-    if not hasattr(peft_model, 'enable_input_require_grads'):
-        def _make_inputs_require_grad(module, args, output):
-            output.requires_grad_(True)
-        peft_model.base_model.model.patch_embed.register_forward_hook(
-            _make_inputs_require_grad
-        )
-    else:
-        peft_model.enable_input_require_grads()
-
-    return peft_model
+# Test it on a real image
+roadwork-v1 predict-export \
+  --export-dir $HOME/exports/roadwork_v1_final \
+  --image /path/to/test_image.jpg
 ```
 
-**Bug 2: LoRA optimizer param group matching**
+***
 
-```python
-# train/optim.py
+## The full run order as one clean script
 
-def build_optimizer(model: nn.Module, config: TrainingConfig) -> torch.optim.Optimizer:
-    # PEFT renames LoRA tensors to loraA.default.weight / loraB.default.weight
-    # Do NOT match on "lora" alone — it will match zero tensors.
-    # Match on "loraA" or "loraB" explicitly.
-    lora_params = [
-        p for n, p in model.named_parameters()
-        if ("loraA" in n or "loraB" in n) and p.requires_grad
-    ]
-    head_params = [
-        p for n, p in model.named_parameters()
-        if "classifier" in n and p.requires_grad
-    ]
-    backbone_params = [
-        p for n, p in model.named_parameters()
-        if ("loraA" not in n and "loraB" not in n and "classifier" not in n)
-        and p.requires_grad
-    ]
+```bash
+# ── SETUP ──────────────────────────────────────────────
+roadwork-v1 config-check --config conf/experiments/a6000_natix_proof.yaml
+roadwork-v1 preflight
+roadwork-v1 validate-data --config conf/experiments/a6000_natix_proof.yaml
 
-    param_groups = [
-        {"params": lora_params, "lr": config.lr_max, "weight_decay": config.weight_decay},
-        {"params": head_params, "lr": config.lr_head, "weight_decay": 0.0},
-    ]
-    if backbone_params:  # Stage 2 only
-        param_groups.append({
-            "params": backbone_params,
-            "lr": config.lr_max * 0.1,
-            "weight_decay": config.weight_decay
-        })
+# ── PROOF (cheap, ~30 min) ─────────────────────────────
+roadwork-v1 train --config conf/experiments/a6000_natix_proof.yaml
 
-    return torch.optim.AdamW(param_groups, betas=(0.9, 0.999), eps=1e-8)
+# ── LR GRID (find best LR) ────────────────────────────
+roadwork-v1 train --config conf/experiments/a6000_lr_5e5_r64.yaml
+roadwork-v1 train --config conf/experiments/a6000_lr_1e4_r64.yaml
+roadwork-v1 train --config conf/experiments/a6000_lr_2e4_r64.yaml
+# → compare MCC, pick best LR, update a6000_natix_baseline.yaml if needed
+
+# ── FULL BASELINE (main run, many hours) ──────────────
+roadwork-v1 train --config conf/experiments/a6000_natix_baseline.yaml
+
+# ── ABLATIONS (optional) ──────────────────────────────
+roadwork-v1 train --config conf/experiments/a6000_dora_r32.yaml
+
+# ── EXPORT ────────────────────────────────────────────
+roadwork-v1 export \
+  --config conf/experiments/a6000_natix_baseline.yaml \
+  --export-dir $HOME/exports/roadwork_v1_final
+roadwork-v1 validate-export --export-dir $HOME/exports/roadwork_v1_final
 ```
 
-**Bug 3: torch.compile disabled for PEFT**
+***
 
-```python
-# train/trainer.py
+## When does `cradiov4h_dual_lora_r64_pissa_lpft_wsd` run?
 
-def build_trainer_args(config: TrainingConfig) -> TrainingArguments:
-    return TrainingArguments(
-        # ... other args ...
-        torch_compile=False,  # CRITICAL: inductor min-cut partitioner
-                              # fails on scaled_dot_product_flash_attention
-                              # when LoRA/DoRA adapters are active.
-                              # Do NOT enable until PEFT >= 1.0 fixes this.
-    )
+**Never directly** on the rental machine. It runs **indirectly** — every time you run any `a6000_*` command, Python reads the master config first (because of `inherits:`), then applies the `a6000_*` overrides on top of it. So the master config is always active, just never called by name. 
+
+Think of it like this: the master config is the engine inside the car. The `a6000_*` configs are the car. You always drive the car, never just the engine.
+
+pgrade to PyTorch 2.11 (released March 2026) for up to 600x performance gains in AI operations and FlexAttention with FlashAttention-4 backend on Hopper/Blackwell GPUs, delivering 1.2×–3.2× speedups over prior implementations; this directly optimizes your fine-tuning project's speed on rental H100 GPUs with minimal config changes like setting BACKEND='FLASH'.
+Enable activation/gradient checkpointing in PyTorch (torch.utils.checkpoint) to reduce activation memory by 50-70% at ~33% extra compute cost, allowing larger models or batch sizes on rental GPUs; ideal for your project to fit bigger configs without OOM errors by trading compute for memory savings during training.
+On Hopper/Blackwell rental GPUs, configure FlexAttention's FlashAttention-4 backend by setting BACKEND='FLASH' in a recent PyTorch nightly with updated FlashAttention install; this yields 1.2×–3.2× speedups on compute-bound attention workloads, making your attention-based fine-tuning pro-level efficient in 2026 CLI setups.
+
+
+Optimize LoRA config by starting with rank=16 and alpha=32 as 2026 best practice defaults, since alpha scales LoRA updates by alpha/rank for consistent comparison across ranks; higher rank boosts capacity to capture nuances while low alpha risks underfitting, directly improving your fine-tuning efficiency on rental GPUs without extensive searches.
+Use Cleanlab for automated label cleaning to boost dataset accuracy by 3.4–62.9% after cycles, addressing label noise that hurts model performance; integrate via open-source framework on your datasets before training, a key 2025-2026 step to make your project more pro by fixing data issues effortlessly.
+For Vast.ai CLI on rental GPUs, run `vastai search instances --filter gpu_name:H100 --on-demand` to find H100 offers, then `vastai rent <id>` to start, SSH in, and verify with `nvidia-smi`; this cleaner workflow ensures reliable, low-cost pro setups like RTX 4090 at $0.29/hr, optimizing your project's GPU usage in 2026.
+
+
+
+
+
+Upgrade to PEFT's orthogonal LoRA weight initialization by setting init_lora_weights='orthogonal' in LoraConfig, as the 2025 release improves performance over default Kaiming-uniform, enabling better fine-tuning efficiency on rental GPUs with minimal config changes for your 2026 project.
+Switch to PiSSA initialization with init_lora_weights='pissa' for LoRA adapters, which uses principal singular values and vectors via SVD for faster convergence, superior performance, and reduced quantization error in QLoRA, directly optimizing your GPU fine-tuning steps without major overhauls.
+Adopt C-RADIOv4 models like -SO400M (412M params) or -H (631M) from the January 2026 tech report, trained with SigLIP2, DINOv3, and SAM3 teachers for improved metrics, any-resolution support, and ViTDet efficiency at high-res, replacing older vision backbones in your project for pro 2026 performance.
+
+
+For pro 2026 rental GPU setups, Runpod offers instant deployment of high-end H100 SXM, H100 NVL, and A100 GPUs optimized for memory-intensive LLM training and distributed inference, providing scalable cloud nodes with per-second billing and real-time monitoring to efficiently handle your fine-tuning project without long-term commitments.
+Vast.ai delivers top value in 2026 with A100 SXM at $0.67/hr and 30-50% cheaper pricing than Runpod across top 20 GPUs for foundation model training, making it the best budget option to reduce costs in your project while maintaining reliable performance on par with pricier H100 rentals.
+Runpod stands out among top 12 cloud GPU providers in 2026 with per-second billing, real-time GPU monitoring, and wide selection including H100, A100, MI300X, and H200 for everything from small models to massive transformer training, ideal for budget-conscious, flexible AI workloads in your rental GPU project.
+
+Use Pruna with torch.compile on rental GPUs to slash LoRA swapping times and eliminate recompilation warmups during adapter switches, as it provides portable compilation and efficient caching for Diffusers models, directly optimizing your project's inference and fine-tuning workflow in 2026 without config overhauls.
+Replace standard LoRA initialization with ConsNoTrainLoRA's data-driven weight initialization using constraints for low-rank adapters, as it outperforms random init by leveraging foundation model knowledge, speeding up convergence and improving fine-tuning efficiency on rental GPUs for your pro 2026 project.
+Adopt SC-LoRA from late 2025, which applies subspace constraints to vanilla LoRA for faster convergence and reduced knowledge forgetting, balancing efficient fine-tuning with preservation better than standard methods, ideal to upgrade your project's PEFT config on limited rental GPU resources.
+# Deep audit of `docs/upgrade_v1_canonical.md`
+## Executive summary
+The canonical document is directionally strong, but it currently mixes three different things in one place: proven repo behavior, forward-looking 2026 experiments, and speculative defaults that are not yet validated in the current codebase. The biggest practical issue is not that the document is empty or wrong overall; it is that several sections sound final while the actual repo still implements a different training/config stack, different defaults, and a narrower set of proven runtime paths.
+
+The most important mismatch is between the v1 spec and the live old package defaults: `base.py` still defaults to `torch_compile=True`, `llrd_decay=0.85`, `asl_gamma_pos=1.0`, `loss_type="focal"`, `lora_r=8`, `lora_alpha=16`, and `soup_strategy="greedy"`, while the canonical doc says some of these are risky, outdated, or non-canonical for the intended 2026 C-RADIOv4-first path. That means the document is acting like a release-grade source of truth, but the executable source of truth still lives elsewhere, and in several cases it disagrees.
+
+The best move for the project is not to keep adding more “best 2026” ideas into the document; it is to split every recommendation into one of three labels: **proven now**, **safe default now**, and **research lane**. Until that separation exists, the document will keep encouraging premature complexity, especially in PEFT variants, calibration methods, soup methods, and deployment branches that are not yet proven end-to-end in your repository.[1][2]
+## Main problems
+### Canonical doc overstates certainty
+The document explicitly calls itself the canonical implementation plan and says future agents should follow it, but much of it is still a research roadmap rather than a hardened build contract. For example, it mandates `jsonargparse + Pydantic v2`, a new `src/` package, `uv`, pinned C-RADIO HF revision, WSD-first Stage 1, and a large experiment ladder, none of which are reflected in the current old package architecture shown in `base.py` and `experiments.py`.
+
+That is dangerous because it makes implementation teams treat aspirational choices as settled operational truth. A cleaner 2026-style engineering spec should separate: **repo facts**, **migration targets**, **must-pass gates**, and **optional ablations**.[1][2]
+### “Proven” and “not proven” are mixed together
+Some claims in the doc are backed by live repo behavior, such as compile risk, LoRA target correctness, stage isolation, and the need to fail on empty LoRA optimizer groups. But other sections promote branches like GraLoRA, DeLoRA, AuroRA, LoRAM-style init, CalAttn, StableTTA, MonoSoup, Spectral Surgery, and multiple export backends before the repo has even completed the basic v1 package migration and end-to-end checkpoint/export roundtrip on the new stack.[2]
+
+That creates planning debt: the document looks “deep,” but it is not prioritizing the shortest path to a reproducible strong baseline. In 2026, the stronger pattern is to keep the production baseline narrow and move advanced PEFT/optimizer/calibration ideas into an explicit experiment lane with hard promotion gates, which PEFT’s own docs also encourage by making advanced initializers and methods optional rather than default assumptions.[1][3][2]
+### Current file names and recommendations are internally inconsistent
+The canonical doc itself flags invalid historical public names like `dual_blend` and `siglip_summary` and says only `dual`, `siglip2`, and `blended` are valid public feature modes. But the project still has many legacy experiment names like `cradiov4h_apex`, `cradiov4h_apex_lpft_wsd`, `cradiov4h_proof`, and other names that do not map cleanly to the canonical naming grammar the doc proposes for v1.
+
+This is not a cosmetic issue; naming inconsistencies make experiment provenance, checkpoint comparison, and registry cleanup harder. The canonical doc should impose a strict naming schema and then explicitly mark old names as legacy aliases rather than leaving both systems alive at once.
+## Specific bugs and misses in the canonical doc
+### The dependency policy is too aggressive and partly non-verifiable
+The doc says “Target 2.11 after C-RADIO smoke validation” for PyTorch and “Transformers v5.5 after HF C-RADIO load and PEFT roundtrip validation,” while also saying to use the newest version that passes smoke. That is not a pinned compatibility matrix; it is a moving target disguised as policy.
+
+A production-ready 2026 spec should list an exact tested tuple such as Python / torch / torchvision / transformers / peft / accelerate / CUDA, then a separate “upgrade watchlist” for future bumps.[1146] Right now, the doc tells you both to pin and not really pin.[2]
+### The PEFT section is too wide for a canonical build spec
+The canonical doc’s PEFT policy is thoughtful, but it includes too many branches for a first production-quality migration: LoRA, GraLoRA, DeLoRA, AuroRA, DoRA, RSLoRA, LoRAM-style init, EVA redistribution, LoRA-FA, QAT-LoRA, CoLoRA watchlist, and more. This breadth belongs in a research backlog, not in the core canonical build spec.[1][2]
+
+PEFT documentation and package references support advanced methods and initializers, but they do not imply you should expose them all as day-one project branches. Your cleaner path is to keep only: **baseline LoRA**, **one alternate init**, **one alternate method**, and **one RSLoRA ablation** until export and resume are fully stable.[2][3][1]
+### The doc is stronger on ideas than on exact CLI/run contracts
+You asked especially about cleaner rental-GPU operation and CLI discipline. The canonical file gives high-level commands and repository layout, but it does not give a complete operator runbook for preflight, smoke, proof, stage1, stage2, export, and failure triage. That is a major miss because the project’s risk is operational correctness, not lack of research imagination.
+
+A serious 2026 canonical spec should include exact commands for: environment sync, import smoke, model load smoke, PEFT injection smoke, one-batch backward, checkpoint reload, LP run, Stage 1 run, evaluation, export, and predictor roundtrip. Without that, a rental GPU session will still turn into ad hoc debugging.[1910][1914]
+### It does not clearly demote old `experiments.py`
+The document says not to keep expanding the old package and to build `roadwork_classifier_v1` in parallel. But it does not explicitly say whether `roadwork_classifier/config/experiments.py` remains the operational launcher during migration, or whether all new work must immediately move to YAML configs under `conf/`.
+
+That ambiguity matters because today the real runnable recipes are still in `experiments.py`. So the doc should state a hard migration rule such as: “old registry is frozen except for safety fixes; all new experiments must be YAML-only.”
+### The calibration section is too ambitious for an early baseline
+The doc correctly places temperature scaling as the minimum baseline and says enhanced/domain-aware/CalAttn must fall back if they worsen ECE or reward. That part is good. The problem is that the surrounding doc still treats a large calibration zoo as part of the main canonical roadmap before the repository has a simplified export/predictor contract on the new stack.
+
+A better order is: temperature scaling only, threshold on `val_calib`, export, predictor roundtrip, delayed-label drift logging; then only after that add Venn-Abers, domain-aware calibration, or CalAttn. Otherwise calibration complexity can mask plain data-split or score-distribution problems.
+## Specific bugs and weak points in live code relative to the doc
+### `torch_compile=True` in `base.py` is still the wrong default
+`TrainConfig` still defaults `torch_compile=True`, while the canonical document explicitly says compile is not safe as a default for C-RADIO PEFT training and even lists this as a live old-repo quick fix to change to `False`. This is the clearest doc/code mismatch in the project.
+
+Even PyTorch’s own `torch.compile` docs describe backend/mode sensitivity, and the canonical spec already notes that `reduce-overhead` with graph capture can clash with mutable training paths like EMA and PEFT.[1146] For your project, `False` should be the base default everywhere until a specific inference-only path proves stable.
+### `llrd_decay=0.85` default is too aggressive for your stated policy
+The old config default is `llrd_decay=0.85`, but the canonical doc explicitly says to move it to `0.92` and the Stage 2 section also standardizes around `0.92`. So this is not just a theoretical disagreement; the document already recognizes the old value as a problem.
+
+If the code default stays at `0.85`, then anyone instantiating `TrainConfig()` outside named apex experiments can silently get a more aggressive Stage 2 policy than the canonical v1 design intends. This is exactly the kind of hidden foot-gun that canonical docs are supposed to eliminate.
+### `asl_gamma_pos=1.0` disagrees with the canonical hard-negative ASL branch
+`base.py` still defaults `asl_gamma_pos=1.0`, while the doc says the old repo quick fix is to default it to `0.0` if ASL remains in config, and the canonical ASL branch later specifies `gamma_pos: 0`. That is another direct internal contradiction.
+
+If ASL is only a branch and not the main baseline, the safe move is to align the base default with the canonical branch or remove ASL-specific defaults from the general base object entirely and keep them in loss-specific configs.
+### Base LoRA defaults still reflect generic old-package behavior, not v1 intent
+The base config defaults are `lora_r=8`, `lora_alpha=16`, `target_modules="auto"`, `init_lora_weights=True`, and `use_rslora=False`. The canonical v1 PEFT baseline, by contrast, calls for C-RADIO vision-only explicit targets, `r=64`, `alpha=64`, and `pissa_niter_16` as the first baseline.
+
+There is nothing inherently wrong with conservative base defaults, but the doc never clearly states that these old defaults are intentionally non-canonical safety placeholders. So people can easily assume the executable defaults are “recommended,” when the actual canonical plan says otherwise.
+### `experiments.py` still contains non-canonical stage/loss/augmentation choices
+The canonical doc itself says `cradiov4h_apex` using cosine is only a baseline and that v1 Stage 1 should be WSD-first. It also says C-RADIO apex currently uses Stage 1 CutMix while the canonical spec wants early PEFT to stay clean-label and defer CutMix to late Stage 1 or Stage 2 unless validated.
+
+But `cradiov4h_apex` in `experiments.py` still sets `lr_scheduler="cosine"` and `mixing_mode="cutmix"` as the main recipe. So right now your main runnable old-package recipe is still in conflict with the new canonical build spec.
+### `experiments.py` bakes in too much “research conclusion” as default truth
+Many comments in `experiments.py` cite “2026 SOTA,” specific arXiv-style conclusions, or target accuracy claims like “96-98% NATIX accuracy” and “98-99% in ensemble,” but these claims are not enforced as gates and are mixed directly into the runnable registry. That is fragile because comments are being used as evidence, roadmap, and guarantee at the same time.
+
+The better professional pattern is: keep the code comments short and operational, then move literature rationale and evidence into docs or experiment cards. Right now the registry reads partly like a paper summary, which makes it harder to audit actual intent.
+## What is best for you now
+### Best project strategy
+The best strategy for you is **not** to widen the system further. The best strategy is to freeze the old package as a validated legacy runner, apply only safety fixes there, and move all new work into a narrow v1 migration path centered on C-RADIOv4-H, one clean LoRA baseline, one proof run, one Stage 1 recipe, one Stage 2 recipe, one calibration baseline, and one export path.
+
+In other words: reduce moving parts first, then add stronger research branches only after reproducibility is boring. Your current problem is not lack of ideas; it is too many partially-proven branches competing for canonical status.[1][2]
+### Best baseline recipe
+For the near-term production baseline, the strongest practical choice is: **C-RADIOv4-H, feature mode `dual`, explicit vision-only LoRA targets, `pissa_niter_16`, no compile, BF16, LP enabled, Stage 1 WSD + EMA, no early CutMix, simple temperature scaling, selective TTA only after per-view validation**. This is the shortest route that matches both the canonical logic and the repo’s known failure history.[1]
+
+Do not make EVA, DoRA, CalAttn, StableTTA, MonoSoup, or exotic PEFT methods part of your first clean v1 baseline. Those can remain in the experiment lane after the basic pipeline is rock-solid.[3][1]
+## What to remove
+### Remove from the canonical “main path”
+These should be demoted from the main canonical path into a separate “research lane” appendix:
+
+- GraLoRA, DeLoRA, AuroRA, CoLoRA watchlist, LoRA-FA, QAT-LoRA, WaveFT, C3A, spectral surgery, MonoSoup, CalAttn, and multiple export backends.
+- Any recommendation that depends on installed PEFT support that has not yet been verified in your exact stack and roundtrip-tested locally.[1][3]
+- Accuracy target claims in code comments unless they are attached to a dated benchmark report in the repo.
+### Remove or rewrite in live old code
+These should be changed immediately in the old package if you still use it for GPU runs:
+
+| File | Change |
+|---|---|
+| `roadwork_classifier/config/base.py` | Change `torch_compile` default from `True` to `False`. |
+| `roadwork_classifier/config/base.py` | Change `llrd_decay` default from `0.85` to `0.92`. |
+| `roadwork_classifier/config/base.py` | Change `asl_gamma_pos` default from `1.0` to `0.0` or move ASL defaults into branch-only config. |
+| `roadwork_classifier/config/experiments.py` | Stop using `cradiov4h_apex` as your implied best recipe; treat it as legacy baseline only. |
+| `roadwork_classifier/config/experiments.py` | Remove early Stage 1 `cutmix` from the C-RADIO main recipe unless you have current validation proving benefit. |
+| `roadwork_classifier/config/experiments.py` | Reduce research-heavy prose comments and move literature claims into docs/experiment reports. |
+## What to replace with cleaner structure
+### Replace one canonical file with four smaller docs
+The single biggest documentation improvement is to split `upgrade_v1_canonical.md` into four files:
+
+1. `docs/v1_scope.md` — exact migration scope, in/out, success criteria.
+2. `docs/v1_baseline.md` — the only recommended baseline recipe and gates.
+3. `docs/v1_runbook.md` — exact CLI commands and GPU rental workflow.
+4. `docs/v1_research_backlog.md` — all advanced ablations and future lanes.
+
+That change alone would remove most ambiguity between “must do now” and “interesting later.”
+### Replace the old experiment registry as the center of gravity
+Keep `experiments.py` only as a legacy compatibility layer while migration is active. New experiments should be YAML-first under `conf/`, with schema validation and a CLI that refuses unknown fields and illegal combinations, exactly as the canonical doc already intends.
+### Replace open-ended feature expansion with promotion gates
+For every advanced branch, define a single promotion rule: it must beat the baseline on MCC or Natix reward, preserve calibration gate, survive checkpoint/export roundtrip, and stay within a runtime budget. If it fails any of these, it stays in the backlog and does not appear in the canonical doc’s main path.
+## Cleaner rental-GPU workflow
+### What you should run before renting GPU
+Before any rental session, the project should pass a local preflight sequence:
+
+1. `uv sync`.
+2. Import smoke for torch, torchvision, transformers, peft, accelerate, datasets, albumentations.
+3. C-RADIOv4-H load smoke at pinned revision.
+4. PEFT inject smoke with explicit targets.
+5. One forward and one backward on a tiny batch.
+6. Save and reload adapter checkpoint.
+7. Run config validation on the exact recipe to be launched.
+
+This is much cheaper than discovering environment or adapter issues after you already started paying for an A100/H100 session.[1910][1914]
+### Best order of GPU jobs
+For paid GPU time, the clean order is:
+
+1. **proof run**: 1 smoke epoch + 2 PEFT epochs, no Stage 2, no soup, no calibration.
+2. **LP + Stage 1 baseline**: `dual`, LoRA, PiSSA, WSD, EMA, no early CutMix.
+3. **feature mode ablation**: `dual` vs `siglip2` vs `blended` only if baseline is stable.
+4. **single alt init or method**: orthogonal init or one alternate method, not five at once.[1][3]
+5. **Stage 2** only if Stage 1 plateaus and error analysis justifies it.
+6. **temperature calibration + export + predictor roundtrip** before any fancy calibration branch.
+## CLI you should have
+The current canonical file is missing a practical CLI runbook, so this is the cleaner structure you should implement:
+
+```bash
+uv run roadwork-config-check --config conf/experiments/cradiov4h_dual_lora_r64_pissa_lpft_wsd.yaml
+uv run roadwork-preflight --config conf/experiments/cradiov4h_dual_lora_r64_pissa_lpft_wsd.yaml
+uv run roadwork-train smoke --config conf/experiments/cradiov4h_dual_lora_r64_pissa_lpft_wsd.yaml
+uv run roadwork-train lp --config conf/experiments/cradiov4h_dual_lora_r64_pissa_lpft_wsd.yaml
+uv run roadwork-train stage1 --config conf/experiments/cradiov4h_dual_lora_r64_pissa_lpft_wsd.yaml
+uv run roadwork-eval --config conf/experiments/cradiov4h_dual_lora_r64_pissa_lpft_wsd.yaml --stage stage1
+uv run roadwork-calibrate --config conf/experiments/cradiov4h_dual_lora_r64_pissa_lpft_wsd.yaml
+uv run roadwork-export --config conf/experiments/cradiov4h_dual_lora_r64_pissa_lpft_wsd.yaml
+uv run roadwork-predict-smoke --export-dir export/<model_version>
 ```
 
-Add a guard in `guards.py`:
-
-```python
-def assert_no_compile_with_peft(config: TrainingConfig, peft_active: bool) -> None:
-    if config.torch_compile and peft_active:
-        raise ConfigurationError(
-            "torch_compile=True is incompatible with active PEFT adapters. "
-            "Set torch_compile=False in your training config."
-        )
-```
-
-### 3.8 Model Soup Strategy
-
-The plan creates `train/stages/soup.py` but gives no specification.
-
-**MonoSoup (arxiv 2502.09689, February 2026):**
-
-MonoSoup achieves model soup quality from a *single* training run by averaging checkpoints along the training trajectory instead of averaging different fine-tuned models. This means:
-
-- zero extra compute
-- zero extra training runs
-- comparable quality to 8-model soup
-
-**Implementation for v1:**
-
-```python
-# train/stages/soup.py
-
-from roadwork_classifier_v1.models.soup import MonoSoup
-
-def run_soup_stage(ctx: TrainContext) -> SoupResult:
-    """
-    Collect checkpoints from stable phase of WSD schedule
-    and average them using MonoSoup trajectory averaging.
-    """
-    stage1_dir = ctx.artifacts.stage1_dir
-    checkpoints = ctx.artifacts.list_stable_phase_checkpoints(stage1_dir)
-
-    # MonoSoup: average top-k by val_mcc from stable phase
-    # Use k=8 checkpoints spaced across the stable phase
-    soup = MonoSoup(
-        checkpoints=checkpoints,
-        metric="val_mcc",
-        top_k=8,
-        method="uniform",   # uniform averaging, no greedy search needed
-    )
-    souped_weights = soup.compute()
-
-    # Save souped model
-    ctx.artifacts.save_stage1_soup(souped_weights)
-    return SoupResult(weights=souped_weights, n_checkpoints=len(checkpoints))
-```
-
-**Why 8 checkpoints:**
-
-The MonoSoup paper shows diminishing returns beyond k=8 for classification tasks. The WSD schedule makes this natural: collect one checkpoint every ~200 steps during the stable phase.
-
-**Greedy soup vs uniform soup:**
-
-For your binary classification task, uniform averaging outperforms greedy soup when checkpoints are collected from the same run (low diversity). Greedy soup only helps when averaging checkpoints from different hyperparameter settings.
-
-### 3.9 Calibration Strategy
-
-The plan lists four calibration files but gives no specification.
-
-**Recommended stack for binary dashcam classification:**
-
-**Step 1: Temperature Scaling** (always first)
-
-Temperature scaling is the simplest, most reliable calibration method for binary classification. Fit a single scalar `T` on `val_calib` that minimizes Expected Calibration Error (ECE):
-
-```python
-# train/calibration/platt.py (rename to temperature_scaling.py in v1)
-
-class TemperatureScaler(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.temperature = nn.Parameter(torch.ones(1) * 1.5)
-
-    def forward(self, logits: torch.Tensor) -> torch.Tensor:
-        return logits / self.temperature
-
-    def fit(self, logits: torch.Tensor, labels: torch.Tensor) -> float:
-        optimizer = torch.optim.LBFGS([self.temperature], lr=0.01, max_iter=50)
-        nll_criterion = nn.BCEWithLogitsLoss()
-
-        def eval_closure():
-            optimizer.zero_grad()
-            loss = nll_criterion(self.forward(logits), labels.float())
-            loss.backward()
-            return loss
-
-        optimizer.step(eval_closure)
-        return self.temperature.item()
-```
-
-**Step 2: Threshold Optimization** (after calibration)
-
-After temperature scaling, find the optimal decision threshold on `val_calib` that maximizes F1 or MCC. Do not use 0.5 as the default threshold for an imbalanced dataset.
-
-```python
-def find_optimal_threshold(
-    calibrated_probs: np.ndarray,
-    labels: np.ndarray,
-    metric: str = "mcc"
-) -> float:
-    thresholds = np.linspace(0.1, 0.9, 81)
-    scores = []
-    for t in thresholds:
-        preds = (calibrated_probs >= t).astype(int)
-        if metric == "mcc":
-            scores.append(matthews_corrcoef(labels, preds))
-        elif metric == "f1":
-            scores.append(f1_score(labels, preds))
-    return thresholds[np.argmax(scores)]
-```
-
-**Step 3: Domain-Aware Calibration** (use `calibration/domain_aware.py`)
-
-If your `val_calib` split contains images from different times-of-day, weather, or camera angles, fit separate temperature scalers per domain group. This is the `domain_aware.py` file in your plan. It should group `val_calib` by metadata (time, weather if available) and fit T per group.
-
-**Step 4: ATS-CP** (use `calibration/ats_cp.py`)
-
-Adaptive Threshold Selection with Conformal Prediction. This is a CVPR 2025 technique that uses conformal prediction to set thresholds with formal coverage guarantees. For production dashcam deployment (where false negatives = missed roadwork = safety risk), this gives you a threshold with a provable bound: "with 95% probability, you will detect at least 95% of all roadwork scenes." The plan correctly has this file; use it as the final production threshold, not the development threshold.
-
-### 3.10 TTA (Test-Time Augmentation) Strategy
-
-The plan has `infer/tta.py` as a stub. Here is the full specification.
-
-**Recommended TTA for binary dashcam classification:**
-
-Use 4-view TTA in inference:
-
-1. Original image at native resolution (518×518 center crop)
-2. Horizontal flip
-3. Slight brightness increase (+0.1)
-4. Multi-scale: 80% crop then resize to 518
-
-Average the 4 logits before sigmoid. Do NOT average probabilities — average logits, then apply sigmoid once. This maintains calibration.
-
-```python
-# infer/tta.py
-
-class RoadworkTTA:
-    def __init__(self, n_views: int = 4):
-        self.n_views = n_views
-        self.transforms = self._build_transforms()
-
-    def _build_transforms(self) -> list:
-        base = A.Compose([A.Resize(518, 518)])
-        flip = A.Compose([A.HorizontalFlip(p=1.0), A.Resize(518, 518)])
-        bright = A.Compose([A.RandomBrightness(limit=(0.1, 0.1), p=1.0), A.Resize(518, 518)])
-        crop = A.Compose([A.RandomResizedCrop(518, scale=(0.8, 0.8), p=1.0)])
-        return [base, flip, bright, crop]
-
-    def predict(self, model: nn.Module, image: np.ndarray) -> float:
-        logits = []
-        for transform in self.transforms:
-            aug = transform(image=image)["image"]
-            x = to_tensor(aug).unsqueeze(0).to(model.device)
-            with torch.no_grad():
-                logit = model(x).squeeze()
-            logits.append(logit)
-        avg_logit = torch.stack(logits).mean()
-        return torch.sigmoid(avg_logit).item()
-```
-
-**When to use TTA:**
-
-- Always at evaluation (test set)
-- Always in production inference
-- Do NOT use TTA during training (that is augmentation, not TTA)
-
-Expected gain: +0.5–1.5 MCC points on binary classification tasks at no training cost.
-
-### 3.11 Ensemble Strategy
-
-The plan has `infer/ensemble.py` but no specification. Here is the full design.
-
-**Architecture:**
-
-```
-C-RADIOv4 soups model  →  logit_cradiov4
-DINOv3 souped model    →  logit_dinov3
-                              ↓
-               Ensemble weight optimizer
-               (fit on val_calib)
-                              ↓
-          w1 * logit_cradiov4 + w2 * logit_dinov3
-                              ↓
-                   Temperature scaling
-                              ↓
-                    Final calibrated probability
-```
-
-**Weight optimization:**
-
-Do NOT use hand-tuned weights. Fit ensemble weights on `val_calib` using scipy minimize:
-
-```python
-from scipy.optimize import minimize
-
-def optimize_ensemble_weights(
-    logits_list: list[np.ndarray],  # [logits_cradiov4, logits_dinov3]
-    labels: np.ndarray,
-    metric: str = "mcc"
-) -> np.ndarray:
-    n_models = len(logits_list)
-
-    def neg_metric(weights):
-        weights = np.array(weights)
-        weights = weights / weights.sum()  # normalize to sum=1
-        combined = sum(w * l for w, l in zip(weights, logits_list))
-        probs = 1 / (1 + np.exp(-combined))
-        preds = (probs >= 0.5).astype(int)
-        return -matthews_corrcoef(labels, preds)
-
-    result = minimize(
-        neg_metric,
-        x0=[1.0 / n_models] * n_models,
-        method="Nelder-Mead",
-        options={"maxiter": 1000}
-    )
-    weights = np.array(result.x)
-    return weights / weights.sum()
-```
-
-**Decision criterion for adding DINOv3:**
-
-Add DINOv3 to the ensemble only if:
-1. Solo DINOv3 MCC on test set is within 3 points of solo C-RADIOv4 MCC
-2. The Pearson correlation between C-RADIOv4 predictions and DINOv3 predictions on `val_calib` is < 0.85
-
-If both conditions hold, the ensemble will gain meaningfully from DINOv3. If DINOv3 is too weak or too correlated with C-RADIOv4, adding it will not help.
-
-This is the concrete decision criterion the plan is missing.
-
-### 3.12 FlashAttention-4 Integration
-
-FlashAttention-4 (arxiv 2603.05451, March 4 2026) is now part of the PyTorch ecosystem via the `FlexAttention + FlashAttention-4` integration (PyTorch blog March 4 2026).
-
-For your C-RADIOv4 training:
-
-```python
-# models/backbones/radio_common.py
-
-def load_cradiov4_with_fa4(model_name: str = "nvidia/C-RADIOv4-H") -> nn.Module:
-    model = torch.hub.load(
-        "NVlabs/RADIO",
-        "radio_model",
-        version="e-radio_v2",
-        progress=True,
-        skip_validation=True,
-    )
-    # Enable FlashAttention-4 via PyTorch 2.7 SDPA backend selection
-    # FA4 is automatically selected when available on H100/B200
-    torch.backends.cuda.enable_flash_sdp(True)
-    torch.backends.cuda.enable_mem_efficient_sdp(False)  # FA4 supersedes this
-    return model
-```
-
-**Expected speed gains on H100:**
-
-FlashAttention-4 achieves ~1613 TFLOPs/s vs ~595 TFLOPs/s for Triton FA3. For your 518×518 images with ViT-H (32 blocks), this translates to roughly 2.5x faster attention computation in training. Your Stage 1 (80 epochs) drops from ~12 hours to ~5 hours on a single A100/H100.
-
-**Important:** FlashAttention-4 requires `torch_compile=False` with PEFT (same constraint as Bug 3 above). The FA4 kernel is activated via SDPA backend selection, NOT via `torch.compile`. These are independent mechanisms.
-
-### 3.13 Transformers v5 Migration Requirements
-
-Transformers v5 shipped January 25 2026. Your v1 plan targets the current PyTorch 2.7 / Python 3.12 stack and must use transformers v5, not v4.
-
-**Breaking changes that affect your codebase:**
-
-1. `AutoModel` now uses modular architecture — model loading is different
-2. `AttentionInterface` is unified — per-model attention dispatch changed
-3. Quantization API changed — if you use 4-bit/8-bit loading, use the new API
-4. Migration guide: `github.com/huggingface/transformers/blob/main/MIGRATION_GUIDE_V5.md`
-
-**For C-RADIOv4 specifically:**
-
-C-RADIOv4 is loaded via TorchHub, not `transformers.AutoModel`. This means the transformers v5 breaking changes do NOT directly affect your backbone loading. They affect:
-
-- Any DINOv3 loading you do via HF (DINOv3 is a HF model)
-- PEFT's `PeftModel` integration (PEFT is tested against transformers v5 as of PEFT 0.14+)
-- `TrainingArguments` changes in transformers v5
-
-**Pin versions explicitly in `pyproject.toml`:**
-
-```toml
-[project]
-requires-python = ">=3.12"
-
-[project.dependencies]
-torch = ">=2.7.0"
-transformers = ">=5.0.0"
-peft = ">=0.14.0"
-accelerate = ">=1.0.0"
-safetensors = ">=0.5.0"
-datasets = ">=3.0.0"
-albumentations = ">=2.0.0"
-hydra-core = ">=1.3.2"
-pydantic = ">=2.0.0"
-einops = ">=0.8.0"
-scipy = ">=1.13.0"
-scikit-learn = ">=1.5.0"
-```
-
-### 3.14 Realistic Accuracy Targets by Stage in 2026
-
-With the full stack above applied correctly:
-
-| Stage | Method | Expected MCC | Expected Accuracy |
-|---|---|---|---|
-| Baseline (old code, broken grads) | DINOv3 LoRA | ~0.747 | ~91% |
-| Stage 1 end | C-RADIOv4 DoRA r=64, WSD, 80ep | 0.85–0.90 | 95–97% |
-| Stage 1 + MonoSoup | Top-8 checkpoint avg | 0.88–0.92 | 96–97.5% |
-| Stage 2 end | Partial unfreeze 6 blocks | 0.90–0.93 | 97–98% |
-| Stage 2 + TTA | 4-view TTA | 0.91–0.94 | 97.5–98.5% |
-| + Temperature calibration | Threshold optimized | 0.92–0.94 | 98–98.5% |
-| + DINOv3 ensemble | Weighted logit average | 0.95–0.97 | 98.5–99% |
-| + ATS-CP threshold | Conformal guarantee | 0.95–0.97 | ~99% |
-
----
-
-## Part 4 — Updated File Additions to v1 Layout
-
-The existing layout in the plan is good. These files need to be **added** or **expanded**:
-
-### New files not in the current plan:
-
-```
-src/roadwork_classifier_v1/
-  models/
-    backbones/
-      radio_common.py      ← EXISTS in plan, needs FA4 + [0,1] assertion
-  train/
-    schedulers.py          ← EXISTS in plan, needs WSD implementation
-    optim.py               ← EXISTS in plan, needs Bug 2 fix
-    guards.py              ← EXISTS in plan, needs compile+peft guard
-    stages/
-      soup.py              ← EXISTS in plan, needs MonoSoup spec
-    calibration/
-      temperature_scaling.py  ← RENAME from platt.py, add threshold optimizer
-      domain_aware.py         ← EXISTS, add domain grouping logic
-      ats_cp.py               ← EXISTS, add conformal prediction impl
-  infer/
-    tta.py                 ← EXISTS as stub, needs full 4-view implementation
-    ensemble.py            ← EXISTS as stub, needs weight optimizer
-```
-
-### New YAML configs not in the current plan:
-
-```
-conf/
-  peft/
-    dora_r64.yaml          ← ADD: DoRA r=64 primary config
-    delora_r64.yaml        ← ADD: DeLoRA for Stage 2 if instability
-  train/
-    lpft_wsd.yaml          ← EXISTS in plan, needs concrete values
-    apex.yaml              ← EXISTS in plan, needs concrete values
-  experiment/
-    cradiov4h_apex.yaml    ← EXISTS, needs full hyperparameter values
-    cradiov4h_dora_r64.yaml  ← ADD: DoRA experiment variant
-```
-
----
-
-## Part 5 — Execution Order (Updated)
-
-The plan's migration phases are correct. Add these steps:
-
-### Before Phase 1 (foundation):
-
-**Step 0: Document and fix the three bugs explicitly**
-
-Before any model migration, write the three bug fixes into:
-- `models/adapters/peft_apply.py` (Bug 1)
-- `train/optim.py` (Bug 2)
-- `train/trainer.py` + `train/guards.py` (Bug 3)
-
-Write unit tests for each fix. This is the most important step.
-
-### Phase 1 additions:
-
-Add to the foundation phase:
-- WSD scheduler implementation in `train/schedulers.py`
-- `train/calibration/temperature_scaling.py` with threshold optimizer
-- `radio_common.py` with FA4 SDPA config and `[0,1]` preprocessing assertion
-
-### Phase 3 additions (backbone migration):
-
-When migrating C-RADIOv4:
-- Verify `[0,1]` preprocessing contract with the assertion
-- Verify FA4 SDPA backend selection
-- Run a 3-epoch smoke run and check that LoRA gradients are non-zero (Bug 1 verification)
-- Run a 3-epoch smoke run and check that optimizer has non-zero LoRA param groups (Bug 2 verification)
-
-### Phase 4 additions (stage migration):
-
-When implementing stages:
-- Implement MonoSoup checkpoint collection in `stages/soup.py`
-- Implement 4-view TTA in `infer/tta.py`
-- Implement ensemble weight optimizer in `infer/ensemble.py`
-- Implement conformal threshold in `train/calibration/ats_cp.py`
-
----
-
-## Part 6 — The One-Line Answers
-
-**Is the plan good?**
-
-Yes, as an architecture plan. It correctly identifies your real problems (god modules, artifact coupling, config monolith) and prescribes the right remedies (Protocols, Hydra, stage isolation, src layout, uv).
-
-**Is it complete?**
-
-No. It is missing the entire ML accuracy layer. A perfectly architected repo with no ML strategy will not reach 99%.
-
-**Is it 2026-current?**
-
-Partially. It correctly references C-RADIOv4, safetensors, PyTorch 2.7, uv, and Pydantic v2. It misses transformers v5 (January 2026), FlashAttention-4 (March 2026), DoRA/DeLoRA/GraLoRA in PEFT (all now official), WSD scheduling (ICLR 2025 accepted), and MonoSoup (February 2026).
-
-**What is the single most important thing to add?**
-
-Fix the three training bugs before migrating anything. You can have the most beautiful v1 architecture in the world; if Bug 1 (zero-grad LoRA), Bug 2 (zero-param optimizer groups), and Bug 3 (compile crash) survive the migration, you will train at MCC 0.74 with a perfect repo.
-
-**What gets you from MCC 0.74 to 0.90 alone?**
-
-Fixing Bug 1 + Bug 2 + switching to WSD schedule + DoRA r=64. No new model, no new backbone.
-
-**What gets you from 0.90 to 0.95+?**
-
-MonoSoup + Stage 2 partial unfreeze + calibration + 4-view TTA.
-
-**What gets you to 0.97–0.99?**
-
-DINOv3 ensemble with optimized weights on `val_calib` + ATS-CP threshold with conformal guarantee.
-'''
+These commands are derived from the architecture your canonical doc already wants, but they need to be made explicit as a required operator interface instead of scattered across prose.
+## Final recommendations
+### Immediate fixes this week
+- Change `torch_compile=False` by default in `base.py`.
+- Change `llrd_decay=0.92` by default in `base.py`.
+- Change `asl_gamma_pos=0.0` or move ASL knobs out of generic defaults.
+- Freeze `experiments.py` except for safety fixes.
+- Treat `cradiov4h_apex` as legacy baseline, not best recipe.
+- Remove early `cutmix` from the C-RADIO main path until proven on your split.
+### Best v1 baseline to build first
+- C-RADIOv4-H.
+- `dual` feature mode.
+- explicit vision-only LoRA targets.
+- `r=64`, `alpha=64`, `pissa_niter_16` baseline.
+- LP separate from Stage 1.
+- Stage 1 WSD + EMA.
+- Stage 2 optional, not mandatory.
+- temperature scaling baseline only.
+- selective TTA only after per-view validation.
+- single export path first: safetensors + predictor roundtrip.
+### Best cleanup direction
+The best cleanup is to make the project narrower, not broader. Reduce the number of default methods, reduce the number of “canonical” branches, reduce hidden old defaults, and replace the giant canonical narrative with a small baseline spec plus a strict operator runbook.
+
+If you want, the next useful step is a **line-by-line patch plan** for exactly what to change in `base.py`, `experiments.py`, and `docs/upgrade_v1_canonical.md`, including the new cleaner YAML config set and the exact rental-GPU CLI sequence.

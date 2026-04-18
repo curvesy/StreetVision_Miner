@@ -83,3 +83,31 @@ def test_uniform_full_model_soup_averages_candidates(tmp_path, monkeypatch) -> N
     )
     assert artifact.exists()
     assert metrics["natix_reward"] == 2.0
+
+
+def test_similarity_greedy_rejects_low_cosine_candidate(tmp_path, monkeypatch) -> None:
+    config = _config()
+    config.soup.method = "similarity_greedy"
+    config.soup.similarity_min_cosine = 0.5
+    a = tmp_path / "a"
+    b = tmp_path / "b"
+    c = tmp_path / "c"
+    for path, weight in ((a, 1.0), (b, 1.1), (c, -3.0)):
+        path.mkdir()
+        torch.save({"w": torch.tensor([weight])}, path / "full_model.pt")
+
+    def fake_eval(_config, _datasets, artifact, split, threshold=None):
+        del _config, _datasets, split, threshold
+        value = float(torch.load(artifact / "full_model.pt", weights_only=True)["w"].item())
+        return {"natix_reward": value, "mcc": value}
+
+    monkeypatch.setattr(soup_stage, "evaluate_artifact_on_split", fake_eval)
+    _artifact, _metrics, report = soup_stage.run_soup_stage(
+        config,
+        datasets={},
+        candidate_artifacts=[a, b, c],
+        output_dir=tmp_path / "sim_soup",
+        stage_label="stage2_partial",
+    )
+    rejected_paths = {item["path"] for item in report["similarity_rejected"]}
+    assert str(c) in rejected_paths

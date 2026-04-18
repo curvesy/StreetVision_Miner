@@ -255,7 +255,7 @@ If model or dataset access requires Hugging Face auth, log in now.
 Interactive:
 
 ```bash
-.venv/bin/huggingface-cli login
+hf auth login
 ```
 
 Or with a token already available:
@@ -285,6 +285,7 @@ mkdir -p ~/data
 export HF_HOME=~/cache/hf
 export HUGGINGFACE_HUB_CACHE=~/cache/hf/hub
 export TRANSFORMERS_CACHE=~/cache/hf/transformers
+export HF_XET_HIGH_PERFORMANCE=1
 ```
 
 Recommended shell variables for the session:
@@ -753,25 +754,26 @@ Purpose of experiments 2 to 4:
 
 - pick the best Stage 1 LR before doing deeper ablations
 
-### Experiment 5: rank ablation `r32`
-
-- config: [`a6000_natix_baseline_r32.yaml`](../roadwork_classifier_v1/conf/experiments/a6000_natix_baseline_r32.yaml)
-- use the winning LR from experiments 2 to 4 if you decide to make a later
-  tuned r32 file, otherwise use the committed baseline-r32 file as-is
-
-Purpose:
-
-- compare `r32` against the canonical `r64` baseline instead of assuming either
-  one is best
-
-### Experiment 6: DoRA short ablation
+### Experiment 5: DoRA `r32` candidate
 
 - config: [`a6000_dora_r32.yaml`](../roadwork_classifier_v1/conf/experiments/a6000_dora_r32.yaml)
-- one short method check only after the plain LoRA baseline is proven
+- after the LR sweep, treat this as a serious second candidate against the
+  `r64` LoRA baseline
 
 Purpose:
 
-- check whether DoRA is worth carrying forward into a second campaign
+- test whether `DoRA r32` can match or beat the canonical `LoRA r64` path while
+  using a smaller adaptation rank
+
+### Experiment 6: rank ablation `r32` (optional)
+
+- config: [`a6000_natix_baseline_r32.yaml`](../roadwork_classifier_v1/conf/experiments/a6000_natix_baseline_r32.yaml)
+- keep this for later or for a second rental window if you specifically want
+  plain `LoRA r32` data, but it is not the first rank comparison to prioritize
+
+Purpose:
+
+- measure plain `LoRA r32` only if you want to separate rank effects from DoRA
 
 ### Experiment 7: feature-mode ablation
 
@@ -826,15 +828,18 @@ Then move to the finalization phase.
 Sequence:
 
 1. choose the best Stage 1 recipe
-2. run a full Stage 1 on that winner
-3. compare Stage 2 off vs Stage 2 on
-4. compare best single vs uniform soup vs greedy soup
-5. compare raw vs calibrated
-6. export the final candidate
-7. validate export again
-8. rerun predictor proof on the final artifact
-9. run final test evaluation
-10. run external ROADWork-style validation if needed
+2. run a full Stage 1 on the two main candidates:
+   - `a6000_natix_baseline.yaml`
+   - `a6000_dora_r32.yaml`
+3. pick the winner by `val_model` metrics
+4. compare Stage 2 off vs Stage 2 on
+5. compare best single vs uniform soup vs greedy soup
+6. compare raw vs calibrated
+7. export the final candidate
+8. validate export again
+9. rerun predictor proof on the final artifact
+10. run final test evaluation
+11. run external ROADWork-style validation if needed
 
 This is the real “candidate promotion” phase.
 

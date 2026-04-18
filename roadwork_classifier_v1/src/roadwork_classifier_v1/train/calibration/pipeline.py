@@ -10,6 +10,7 @@ import torch
 
 from roadwork_classifier_v1.eval.metrics import expected_calibration_error, softmax, threshold_sweep
 from roadwork_classifier_v1.train.calibration.focal_temperature import FocalTemperatureCalibrator
+from roadwork_classifier_v1.train.calibration.platt import PlattCalibrator
 from roadwork_classifier_v1.train.calibration.temperature import TemperatureCalibrator
 
 
@@ -55,6 +56,23 @@ def fit_temperature_and_threshold(
             "threshold": sweep["threshold"],
             "threshold_objective_score": sweep["score"],
         }
+    elif method == "platt":
+        calibrator = PlattCalibrator()
+        coef, intercept = calibrator.fit(np.asarray(logits, dtype=np.float64), np.asarray(labels, dtype=np.int64))
+        probs = calibrator.predict_proba(np.asarray(logits, dtype=np.float64))
+        after_ece = expected_calibration_error(probs, labels)
+        sweep = threshold_sweep(probs, labels, objective=objective)
+        accepted = after_ece <= max(before_ece, ece_gate)
+        state = {
+            "method": method,
+            "coef": coef,
+            "intercept": intercept,
+            "ece_before": before_ece,
+            "ece_after": after_ece,
+            "accepted": accepted,
+            "threshold": sweep["threshold"],
+            "threshold_objective_score": sweep["score"],
+        }
     elif method in {"enhanced", "cal_attn"}:
         candidates = [
             fit_temperature_and_threshold(
@@ -71,6 +89,14 @@ def fit_temperature_and_threshold(
                 output_dir / "temperature",
                 ece_gate,
                 method="temperature",
+                objective=objective,
+            ),
+            fit_temperature_and_threshold(
+                logits,
+                labels,
+                output_dir / "platt",
+                ece_gate,
+                method="platt",
                 objective=objective,
             ),
         ]

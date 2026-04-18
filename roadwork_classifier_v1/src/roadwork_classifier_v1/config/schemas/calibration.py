@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 
 
 class CalibrationConfig(BaseModel):
-    method: Literal["temperature", "focal_temperature", "domain_aware", "enhanced", "cal_attn", "none"] = "temperature"
+    method: Literal["temperature", "focal_temperature", "platt", "domain_aware", "enhanced", "cal_attn", "none"] = "temperature"
     optimizer: str = "lbfgs"
     temperature_bounds: tuple[float, float] = (0.5, 5.0)
     acceptance_ece: float = Field(default=0.05, ge=0.0, le=1.0)
@@ -27,6 +27,7 @@ class TTAConfig(BaseModel):
     mode: Literal["selective"] = "selective"
     aggregate: Literal["stable_mean_logits", "mean_logits"] = "stable_mean_logits"
     confidence_skip: float = Field(default=0.95, ge=0.0, le=1.0)
+    min_view_mcc_delta: float = Field(default=0.002, ge=0.0, le=1.0)
     views: list[TTAViewConfig] = Field(default_factory=list)
 
     @field_validator("views")

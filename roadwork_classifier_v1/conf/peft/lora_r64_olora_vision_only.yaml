@@ -1,0 +1,16 @@
+method: lora
+r: 64
+alpha: 64
+dropout: 0.05
+target_modules:
+  - attn.qkv
+  - attn.proj
+  - mlp.fc1
+  - mlp.fc2
+exclude_modules:
+  - text_model
+init_lora_weights: olora
+modules_to_save:
+  - classification_head
+use_rslora: false
+use_dora: false

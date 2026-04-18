@@ -12,7 +12,7 @@ import torch
 from roadwork_classifier_v1.config.schema import ExperimentConfig
 from roadwork_classifier_v1.data.collators import StandardCollator
 from roadwork_classifier_v1.eval.metrics import compute_binary_metrics
-from roadwork_classifier_v1.infer.tta import aggregate_selective_tta
+from roadwork_classifier_v1.infer.tta import aggregate_selective_tta, validate_tta_view
 from roadwork_classifier_v1.models.cradio import build_cradiov4
 from roadwork_classifier_v1.models.peft.checkpoint import load_peft_artifact
 from roadwork_classifier_v1.train.trainer_factory import build_trainer
@@ -97,7 +97,8 @@ def predict_artifact_on_split(
     )
     model.eval()
     if config.tta.enabled:
-        return _predict_with_tta(model, datasets[split], config)
+        allowed_views = _select_allowed_tta_views(model, datasets, config, split)
+        return _predict_with_tta(model, datasets[split], config, allowed_view_names=allowed_views)
     trainer = build_trainer(
         model,
         config,
@@ -129,7 +130,7 @@ def _validate_artifact_contract(artifact: Path, expected_artifact_type: Artifact
             raise ValueError(f"Artifact stage mismatch at {artifact}: expected {expected_stage}, got {actual_stage}.")
 
 
-def _predict_with_tta(model, dataset, config: ExperimentConfig) -> tuple[np.ndarray, np.ndarray]:
+def _predict_with_tta(model, dataset, config: ExperimentConfig, *, allowed_view_names: set[str] | None = None) -> tuple[np.ndarray, np.ndarray]:
     logits = []
     labels = []
     image_column = config.data.image_column
@@ -137,6 +138,36 @@ def _predict_with_tta(model, dataset, config: ExperimentConfig) -> tuple[np.ndar
     for index in range(len(dataset)):
         sample = dataset[index]
         image = sample.get(image_column, sample.get("image_path", sample.get("image")))
-        logits.append(aggregate_selective_tta(model, image, config).detach().cpu().numpy()[0])
+        logits.append(
+            aggregate_selective_tta(model, image, config, allowed_view_names=allowed_view_names).detach().cpu().numpy()[0]
+        )
         labels.append(int(sample.get("label", sample.get(label_column, sample.get("labels")))))
     return np.asarray(logits), np.asarray(labels)
+
+
+def _select_allowed_tta_views(model, datasets, config: ExperimentConfig, split: str) -> set[str]:
+    if not config.tta.views:
+        return set()
+    calibration_split = datasets["val_calib"] if split != "val_calib" and "val_calib" in datasets else datasets[split]
+    if len(calibration_split) == 0:
+        return {config.tta.views[0].name}
+
+    base_name = config.tta.views[0].name
+    base_logits, base_labels = _predict_with_tta(model, calibration_split, config, allowed_view_names={base_name})
+    base_score = float(compute_binary_metrics(base_logits, base_labels)["mcc"])
+    allowed = {base_name}
+    min_delta = float(config.tta.min_view_mcc_delta)
+
+    for view in config.tta.views[1:]:
+        def _score() -> float:
+            trial_logits, trial_labels = _predict_with_tta(
+                model,
+                calibration_split,
+                config,
+                allowed_view_names={base_name, view.name},
+            )
+            return float(compute_binary_metrics(trial_logits, trial_labels)["mcc"])
+
+        if validate_tta_view(base_score, _score, min_delta=min_delta):
+            allowed.add(view.name)
+    return allowed
