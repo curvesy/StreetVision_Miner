@@ -8,6 +8,7 @@ training engine while still preventing invalid optimizer groups.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -22,7 +23,7 @@ from roadwork_classifier_v1.train.schedules import build_wsd_scheduler
 def build_trainer(model, config: ExperimentConfig, train_dataset, eval_dataset, collator=None, stage: str = "stage1", callbacks=None):
     from transformers import Trainer, TrainingArguments
 
-    output_dir = Path(config.run.output_root) / config.run.name / stage
+    output_dir = Path(os.path.expandvars(config.run.output_root)).expanduser() / config.run.name / stage
     stage_settings = _stage_settings(config, stage)
     steps_per_epoch = max(len(train_dataset) // (stage_settings["batch_size"] * stage_settings["grad_accum"]), 1)
     total_steps = max(steps_per_epoch * stage_settings["epochs"], 1)
@@ -121,7 +122,7 @@ def _build_stage_optimizer(model, config: ExperimentConfig, stage: str, total_st
             llrd_decay=config.train.stage2.llrd_decay,
             weight_decay=config.train.stage1.weight_decay,
         )
-        optimizer = torch.optim.AdamW(groups, lr=lr, weight_decay=config.train.stage1.weight_decay, fused=torch.cuda.is_available())
+        optimizer = torch.optim.AdamW(groups, lr=lr, weight_decay=config.train.stage1.weight_decay, fused=fused_ok)
     else:
         params = [param for param in model.parameters() if param.requires_grad]
         if not params:

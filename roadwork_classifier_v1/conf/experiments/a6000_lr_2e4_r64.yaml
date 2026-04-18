@@ -1,0 +1,10 @@
+inherits: a6000_natix_baseline
+
+run:
+  name: a6000_lr_2e4_r64
+
+train:
+  preset: lpft_wsd
+  stage1:
+    lr_lora: 0.0002
+

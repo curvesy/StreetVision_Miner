@@ -1,0 +1,12 @@
+inherits: a6000_natix_baseline
+
+run:
+  name: a6000_dora_r32
+
+peft:
+  preset: lora_r64_pissa_vision_only
+  method: dora
+  r: 32
+  alpha: 64
+  use_dora: true
+

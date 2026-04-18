@@ -1,0 +1,7 @@
+inherits: a6000_natix_baseline
+
+run:
+  name: a6000_siglip2
+
+model:
+  preset: cradiov4_h_siglip2_512

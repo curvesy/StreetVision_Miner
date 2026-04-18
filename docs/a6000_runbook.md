@@ -236,6 +236,15 @@ Check the env:
 .venv/bin/python -c "import torchvision, transformers, peft; print(torchvision.__version__, transformers.__version__, peft.__version__)"
 ```
 
+If the machine does not already have a compatible Python, install one with uv
+first. The project requires Python 3.12 or newer, and 3.12 is the safest
+target for rental Ubuntu images:
+
+```bash
+uv python install 3.12
+UV_CACHE_DIR=.uv-cache uv sync --python 3.12 --frozen --group dev
+```
+
 If the lock sync fails, fix that first. Do not continue to model work on a
 half-installed environment.
 
@@ -640,7 +649,7 @@ After the proof run, validate the export:
 ```bash
 cd "$ROADWORK_REPO"
 PYTHONPATH=src .venv/bin/python -m roadwork_classifier_v1.cli.main validate-export \
-  --export-dir /home/ubuntu/runs/roadwork_v1/a6000_natix_proof/export
+  --export-dir "$HOME/runs/roadwork_v1/a6000_natix_proof/export"
 ```
 
 The committed A6000 configs default to `$HOME/runs/roadwork_v1`, so the proof
@@ -687,49 +696,58 @@ Acceptance criteria are simple:
 If export validation passes but predictor loading fails, do not continue to the
 full finetune campaign.
 
-## 20. First 8 Experiment Sequence
+## 20. First Experiment Ladder
 
 Do not jump into a long finetune before recipe selection. Run a short,
 disciplined first batch of experiments.
 
-These first 8 experiments are the minimum serious selection ladder.
+These committed configs are the practical ladder for rental-1 and rental-2:
+
+- [`a6000_natix_baseline.yaml`](../roadwork_classifier_v1/conf/experiments/a6000_natix_baseline.yaml)
+- [`a6000_lr_5e5_r64.yaml`](../roadwork_classifier_v1/conf/experiments/a6000_lr_5e5_r64.yaml)
+- [`a6000_lr_1e4_r64.yaml`](../roadwork_classifier_v1/conf/experiments/a6000_lr_1e4_r64.yaml)
+- [`a6000_lr_2e4_r64.yaml`](../roadwork_classifier_v1/conf/experiments/a6000_lr_2e4_r64.yaml)
+- [`a6000_natix_baseline_r32.yaml`](../roadwork_classifier_v1/conf/experiments/a6000_natix_baseline_r32.yaml)
+- [`a6000_dora_r32.yaml`](../roadwork_classifier_v1/conf/experiments/a6000_dora_r32.yaml)
+- [`a6000_siglip2.yaml`](../roadwork_classifier_v1/conf/experiments/a6000_siglip2.yaml)
+
+Professional recommendation:
+
+- rental-1: stop at the `r64` baseline, LR sweep, `r32` rank ablation, and one
+  `DoRA r32` check
+- rental-2 or later: run `siglip2` feature-mode comparison
+
+That keeps the first paid session focused on proving the dual-mode baseline
+instead of branching too early.
 
 ### Experiment 1: baseline anchor
 
 Use:
 
+- config: [`a6000_natix_baseline.yaml`](../roadwork_classifier_v1/conf/experiments/a6000_natix_baseline.yaml)
 - feature mode: `dual`
-- method: LoRA
+- method: LoRA + PiSSA
 - rank: `r64`
-- current baseline LR
+- baseline Stage 1 LR: `1e-4`
 
 Purpose:
 
-- establish the v1 anchor recipe
+- establish the canonical v1 anchor recipe without gambling on a new rank first
 
 ### Experiment 2: LR low
 
-Same recipe, lower LR.
-
-Suggested `stage1.lr_lora`:
-
-- `5e-5`
+- config: [`a6000_lr_5e5_r64.yaml`](../roadwork_classifier_v1/conf/experiments/a6000_lr_5e5_r64.yaml)
+- same recipe, lower LR `5e-5`
 
 ### Experiment 3: LR mid
 
-Same recipe, medium LR.
-
-Suggested:
-
-- `1e-4`
+- config: [`a6000_lr_1e4_r64.yaml`](../roadwork_classifier_v1/conf/experiments/a6000_lr_1e4_r64.yaml)
+- same recipe, medium LR `1e-4`
 
 ### Experiment 4: LR high
 
-Same recipe, higher LR.
-
-Suggested:
-
-- `2e-4`
+- config: [`a6000_lr_2e4_r64.yaml`](../roadwork_classifier_v1/conf/experiments/a6000_lr_2e4_r64.yaml)
+- same recipe, higher LR `2e-4`
 
 Purpose of experiments 2 to 4:
 
@@ -737,49 +755,32 @@ Purpose of experiments 2 to 4:
 
 ### Experiment 5: rank ablation `r32`
 
-Use the winning LR from experiments 2 to 4.
-
-Change:
-
-- PEFT rank to `32`
-
-### Experiment 6: rank ablation `r64`
-
-Use the same winning LR.
-
-Change:
-
-- PEFT rank to `64`
-
-Purpose of experiments 5 and 6:
-
-- decide whether higher rank is actually buying signal or only memory/compute
-
-### Experiment 7: feature mode ablation
-
-Compare:
-
-- `dual`
-- `siglip2`
-
-Use the winning LR/rank from earlier experiments.
+- config: [`a6000_natix_baseline_r32.yaml`](../roadwork_classifier_v1/conf/experiments/a6000_natix_baseline_r32.yaml)
+- use the winning LR from experiments 2 to 4 if you decide to make a later
+  tuned r32 file, otherwise use the committed baseline-r32 file as-is
 
 Purpose:
 
-- verify whether `dual` should remain the primary production feature mode
+- compare `r32` against the canonical `r64` baseline instead of assuming either
+  one is best
 
-### Experiment 8: DoRA short ablation
+### Experiment 6: DoRA short ablation
 
-Use the winning setup from the previous experiments and compare it against a
-short DoRA run only if the DoRA config path remains stable on the rented box.
-
-Use the existing experiment file as a starting point if relevant:
-
-- [`cradiov4h_best_feature_dora_r32_10ep_ablation.yaml`](../roadwork_classifier_v1/conf/experiments/cradiov4h_best_feature_dora_r32_10ep_ablation.yaml)
+- config: [`a6000_dora_r32.yaml`](../roadwork_classifier_v1/conf/experiments/a6000_dora_r32.yaml)
+- one short method check only after the plain LoRA baseline is proven
 
 Purpose:
 
-- test whether DoRA is worth retaining in the active recipe ladder
+- check whether DoRA is worth carrying forward into a second campaign
+
+### Experiment 7: feature-mode ablation
+
+- config: [`a6000_siglip2.yaml`](../roadwork_classifier_v1/conf/experiments/a6000_siglip2.yaml)
+- compare only after the dual-mode path is already proven
+
+Purpose:
+
+- verify whether `siglip2` deserves a place in later experiments
 
 ## 21. How Long The First 8 Runs Should Be
 
@@ -806,13 +807,13 @@ Use explicit names. Do not let proof and final runs collide.
 Suggested names:
 
 - `a6000_natix_proof`
-- `a6000_lr_5e5_r64_dual`
-- `a6000_lr_1e4_r64_dual`
-- `a6000_lr_2e4_r64_dual`
-- `a6000_rank_r32_dual`
-- `a6000_rank_r64_dual`
-- `a6000_feat_siglip2`
-- `a6000_dora_short`
+- `a6000_natix_baseline`
+- `a6000_lr_5e5_r64`
+- `a6000_lr_1e4_r64`
+- `a6000_lr_2e4_r64`
+- `a6000_natix_baseline_r32`
+- `a6000_dora_r32`
+- `a6000_siglip2`
 - `a6000_final_stage1`
 - `a6000_final_stage2_on`
 

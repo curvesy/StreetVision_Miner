@@ -1,0 +1,10 @@
+inherits: a6000_natix_baseline
+
+run:
+  name: a6000_natix_baseline_r32
+
+peft:
+  preset: lora_r64_pissa_vision_only
+  r: 32
+  alpha: 64
+
