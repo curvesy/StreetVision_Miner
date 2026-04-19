@@ -231,7 +231,7 @@ def test_validate_data_expands_manifest_env_var(tmp_path, monkeypatch, capsys) -
         tta=TTAConfig(),
     )
     monkeypatch.setattr(mod, "load_experiment_config", lambda path: config)
-    monkeypatch.setattr(mod, "load_run_datasets", lambda config, out: {"train": [1], "val_model": [1]})
+    monkeypatch.setattr(mod, "load_dataset_dict", lambda config, output_dir=None: {"train": [1], "val_model": [1]})
     monkeypatch.setattr(mod, "split_leakage_report", lambda datasets: {"passed": True, "collisions": []})
     seen: dict[str, object] = {}
 
