@@ -111,7 +111,10 @@ class CRADIOv4Classifier(nn.Module):
 
 
 def build_cradiov4(config: ModelConfig) -> tuple[object, CRADIOv4Classifier]:
+    from roadwork_classifier_v1.train.losses import build_loss
+
     model = CRADIOv4Classifier(config)
+    model.training_loss_fn = build_loss("focal")
     height, width = nearest_supported_resolution(model.backbone, config.input_resolution, config.input_resolution)
     processor = build_cradio_processor(config, height=height, width=width)
     return processor, model
