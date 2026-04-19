@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import torch
 from torch import nn
+from transformers import PretrainedConfig
 from transformers.modeling_outputs import SequenceClassifierOutput
 
 from roadwork_classifier_v1.config.schema import ModelConfig
@@ -31,7 +32,13 @@ class CRADIOv4Classifier(nn.Module):
         feature_probe: torch.Tensor | None = None,
     ) -> None:
         super().__init__()
-        self.config = config
+        self.roadwork_config = config
+        self.config = PretrainedConfig(
+            model_type="roadwork_cradiov4",
+            num_labels=num_labels,
+            finetuning_task="binary_classification",
+        )
+        self.config.use_cache = False
         self.feature_mode = config.feature_mode
         self.training_loss_fn: nn.Module | None = None
 
@@ -133,4 +140,3 @@ def unfreeze_last_n_blocks(model: CRADIOv4Classifier, n: int) -> None:
     for layer in layers[-n:]:
         for param in layer.parameters():
             param.requires_grad = True
-

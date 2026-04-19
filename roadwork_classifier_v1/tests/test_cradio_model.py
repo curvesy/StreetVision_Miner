@@ -37,6 +37,8 @@ def test_cradio_classifier_dual_forward_with_injected_backbone() -> None:
     assert out.logits.shape == (2, 2)
     assert all(not param.requires_grad for param in model.backbone.parameters())
     assert any(param.requires_grad for param in model.head.parameters())
+    assert model.config.use_cache is False
+    assert model.roadwork_config.feature_mode == "dual"
 
 
 def test_unfreeze_last_n_blocks_only_unfreezes_requested_tail() -> None:
@@ -52,4 +54,3 @@ def test_unfreeze_last_n_blocks_only_unfreezes_requested_tail() -> None:
     blocks = list(model.backbone.model.blocks)
     assert not any(param.requires_grad for param in blocks[0].parameters())
     assert any(param.requires_grad for param in blocks[-1].parameters())
-
