@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import islice
+import gc
+from typing import Iterable
 
 from datasets import load_dataset
 
@@ -22,38 +25,40 @@ class PreparedNatixRecord:
     metadata: dict[str, object]
 
 
-def prepare_natix_records(max_samples: int | None = None) -> list[PreparedNatixRecord]:
-    ds = load_dataset(HF_DATASET, split="train")
-    if max_samples is not None:
-        ds = ds.select(range(min(max_samples, len(ds))))
-
-    records: list[PreparedNatixRecord] = []
-    for idx, row in enumerate(ds):
+def iter_natix_records(max_samples: int | None = None) -> Iterable[PreparedNatixRecord]:
+    ds = load_dataset(HF_DATASET, split="train", streaming=True)
+    rows = islice(ds, max_samples) if max_samples is not None else ds
+    for idx, row in enumerate(rows):
         metadata = {key: value for key, value in row.items() if key != "image"}
         label = _resolved_label(metadata)
         sample_id = _sample_id(idx, metadata)
-        records.append(
-            PreparedNatixRecord(
-                sample_id=sample_id,
-                image=row["image"],
-                label=label,
-                source="natix",
-                sequence_id=_string_or_none(
-                    metadata.get("sequence_id")
-                    or metadata.get("sequence")
-                    or metadata.get("trip_id")
-                    or metadata.get("journey_id")
-                ),
-                timestamp=_string_or_none(
-                    metadata.get("timestamp")
-                    or metadata.get("captured_at")
-                    or metadata.get("frame_timestamp")
-                    or metadata.get("created_at")
-                ),
-                metadata=metadata,
-            )
+        yield PreparedNatixRecord(
+            sample_id=sample_id,
+            image=row["image"],
+            label=label,
+            source="natix",
+            sequence_id=_string_or_none(
+                metadata.get("sequence_id")
+                or metadata.get("sequence")
+                or metadata.get("trip_id")
+                or metadata.get("journey_id")
+            ),
+            timestamp=_string_or_none(
+                metadata.get("timestamp")
+                or metadata.get("captured_at")
+                or metadata.get("frame_timestamp")
+                or metadata.get("created_at")
+            ),
+            metadata=metadata,
         )
-    return records
+        if idx and idx % 200 == 0:
+            gc.collect()
+
+
+def prepare_natix_records(max_samples: int | None = None) -> list[PreparedNatixRecord]:
+    if max_samples is None:
+        raise RuntimeError("prepare_natix_records() without max_samples will OOM. Use iter_natix_records() instead.")
+    return list(iter_natix_records(max_samples=max_samples))
 
 
 def _resolved_label(metadata: dict[str, object]) -> int:

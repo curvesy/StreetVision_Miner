@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, UTC
 from pathlib import Path
 
-from roadwork_classifier_v1.data.sources import HF_DATASET, prepare_natix_records
+from roadwork_classifier_v1.data.sources import HF_DATASET, iter_natix_records
 from roadwork_classifier_v1.runtime.versions import file_sha256
 
 
@@ -55,24 +54,22 @@ def prepare_natix_dataset(
     manifest_path = output_dir / "manifest.jsonl"
     dataset_info_path = output_dir / "dataset_info.json"
 
-    records = prepare_natix_records(max_samples=max_samples)
-    if not records:
+    del threads
+
+    total = 0
+    label_counts = {"0": 0, "1": 0}
+    with manifest_path.open("w", encoding="utf-8") as handle:
+        for index, record in enumerate(iter_natix_records(max_samples=max_samples)):
+            prepared = _prepare_one(images_dir, index, record)
+            handle.write(json.dumps(prepared, sort_keys=True) + "\n")
+            label_counts[str(int(prepared["label"]))] += 1
+            total += 1
+            if total % 500 == 0:
+                print(f"[prepare-data] prepared {total} records", flush=True)
+
+    if total == 0:
         raise RuntimeError("No NATIX records were prepared.")
 
-    items = list(enumerate(records))
-    with ThreadPoolExecutor(max_workers=max(1, threads)) as pool:
-        prepared = list(pool.map(lambda pair: _prepare_one(images_dir, pair[0], pair[1]), items))
-
-    prepared.sort(key=lambda item: item["sample_id"])
-    manifest_path.write_text(
-        "".join(json.dumps(item, sort_keys=True) + "\n" for item in prepared),
-        encoding="utf-8",
-    )
-
-    label_counts = {
-        "0": sum(1 for item in prepared if int(item["label"]) == 0),
-        "1": sum(1 for item in prepared if int(item["label"]) == 1),
-    }
     dataset_info = {
         "prepared_at_utc": datetime.now(UTC).isoformat(),
         "source": "natix",
@@ -80,7 +77,7 @@ def prepare_natix_dataset(
         "output_dir": str(output_dir),
         "images_dir": str(images_dir),
         "manifest_path": str(manifest_path),
-        "total": len(prepared),
+        "total": total,
         "label_counts": label_counts,
         "max_samples": max_samples,
     }
@@ -94,7 +91,7 @@ def prepare_natix_dataset(
         output_dir=output_dir,
         manifest_path=manifest_path,
         dataset_info_path=dataset_info_path,
-        total=len(prepared),
+        total=total,
         label_counts=label_counts,
         manifest_sha256=manifest_sha,
     )
@@ -103,7 +100,14 @@ def prepare_natix_dataset(
 def _prepare_one(images_dir: Path, index: int, record) -> dict[str, object]:
     filename = f"{record.sample_id}_{index:07d}.jpg"
     image_path = images_dir / filename
-    record.image.convert("RGB").save(image_path, "JPEG", quality=90)
+    image = record.image.convert("RGB")
+    try:
+        image.save(image_path, "JPEG", quality=90)
+    finally:
+        if hasattr(image, "close"):
+            image.close()
+        if hasattr(record.image, "close"):
+            record.image.close()
     return {
         "sample_id": record.sample_id,
         "image_path": str(Path("images") / filename),

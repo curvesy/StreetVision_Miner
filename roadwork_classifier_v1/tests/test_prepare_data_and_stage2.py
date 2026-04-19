@@ -10,6 +10,7 @@ from torch import nn
 from roadwork_classifier_v1.config.schemas.data import DataConfig
 from roadwork_classifier_v1.data.datasets import load_dataset_dict
 from roadwork_classifier_v1.data.prepare import prepare_natix_dataset
+from roadwork_classifier_v1.data.sources.natix import iter_natix_records, prepare_natix_records
 from roadwork_classifier_v1.eval.evaluator import load_model_from_artifact
 from roadwork_classifier_v1.train.optimizers import split_stage2_llrd_param_groups
 
@@ -48,6 +49,22 @@ def test_prepare_natix_dataset_writes_manifest_and_dataset_info(tmp_path, monkey
     dsd = load_dataset_dict(config, seed=7)
     train_path = dsd["train"][0]["image_path"]
     assert str(train_path).startswith(str((tmp_path / "natix").resolve()))
+
+
+def test_iter_natix_records_streams_and_prepare_records_requires_cap(monkeypatch) -> None:
+    from roadwork_classifier_v1.data.sources import natix
+
+    rows = [
+        {"image": Image.new("RGB", (4, 4), color=(index, index, index)), "label": index % 2, "sample_id": f"s{index}"}
+        for index in range(3)
+    ]
+    monkeypatch.setattr(natix, "load_dataset", lambda *args, **kwargs: rows)
+
+    streamed = list(iter_natix_records(max_samples=2))
+    assert len(streamed) == 2
+
+    with pytest.raises(RuntimeError):
+        prepare_natix_records()
 
 
 def test_load_model_from_artifact_is_stage_strict(tmp_path, monkeypatch) -> None:
