@@ -6,10 +6,18 @@ import pytest
 import torch
 from torch import nn
 
+from roadwork_classifier_v1.config.schemas.calibration import CalibrationConfig, TTAConfig
+from roadwork_classifier_v1.config.schemas.data import DataConfig
+from roadwork_classifier_v1.config.schemas.experiment import ExperimentConfig
+from roadwork_classifier_v1.config.schemas.model import ModelConfig
+from roadwork_classifier_v1.config.schemas.peft import PeftConfig
+from roadwork_classifier_v1.config.schemas.runtime import RunConfig
+from roadwork_classifier_v1.config.schemas.train import TrainConfig
 from roadwork_classifier_v1.infer.tta import should_run_tta
 from roadwork_classifier_v1.runtime.verify_stack import collect_versions
 from roadwork_classifier_v1.train.checkpointing import latest_valid_checkpoint
 from roadwork_classifier_v1.train.callbacks import rank_collapse_report
+from roadwork_classifier_v1.train.trainer_factory import build_trainer
 from roadwork_classifier_v1.train.stages.lp import load_head_state, lp_passed, save_head_state
 from roadwork_classifier_v1.train.stages.stage2_partial import assert_stage2_artifact_if_complete
 
@@ -68,3 +76,47 @@ def test_rank_collapse_report_ignores_empty_lora_dicts() -> None:
 
     model = EmptyLoRAModule()
     assert rank_collapse_report(model) == {}
+
+
+def test_build_trainer_disables_hf_checkpoint_saves(tmp_path) -> None:
+    from datasets import Dataset
+
+    class DummyConfig:
+        use_cache = False
+
+    class DummyModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.config = DummyConfig()
+            self.backbone = nn.Module()
+            self.backbone.lora_A = nn.Parameter(torch.ones(4, 4))
+            self.backbone.lora_B = nn.Parameter(torch.ones(4, 4))
+            self.head = nn.Linear(4, 2)
+
+        def forward(self, pixel_values=None, labels=None, **kwargs):
+            logits = self.head(pixel_values.float())
+            loss = None
+            if labels is not None:
+                loss = nn.CrossEntropyLoss()(logits, labels.long())
+            return type("Out", (), {"loss": loss, "logits": logits})
+
+    config = ExperimentConfig(
+        run=RunConfig(name="r", output_root=str(tmp_path)),
+        model=ModelConfig(backbone_type="cradiov4", model_name_or_path="repo"),
+        data=DataConfig(),
+        peft=PeftConfig(),
+        train=TrainConfig(),
+        calibration=CalibrationConfig(),
+        tta=TTAConfig(),
+    )
+    dataset = Dataset.from_dict(
+        {
+            "pixel_values": [[0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0]],
+            "labels": [0, 1],
+        }
+    )
+
+    trainer = build_trainer(DummyModel(), config, dataset, dataset, stage="stage1")
+
+    assert trainer.args.save_strategy.value == "no"
+    assert trainer.args.load_best_model_at_end is False

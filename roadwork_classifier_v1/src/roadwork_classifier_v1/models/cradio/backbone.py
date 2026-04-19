@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+import warnings
 
 import torch
 from torch import nn
@@ -56,13 +57,16 @@ def load_cradio_backbone(config: ModelConfig) -> tuple[nn.Module, CradioBackendI
         last_exc: Exception | None = None
         for adaptor_names in adaptor_name_candidates(config.feature_mode):
             try:
-                model = torch.hub.load(
-                    "NVlabs/RADIO",
-                    "radio_model",
-                    version="c-radio_v4-h",
-                    adaptor_names=adaptor_names,
-                    skip_validation=True,
-                )
+                with warnings.catch_warnings():
+                    warnings.filterwarnings("ignore", message=r"Overwriting .* in registry with .*")
+                    warnings.filterwarnings("ignore", message=r"Unexpected keys in state dict: .*")
+                    model = torch.hub.load(
+                        "NVlabs/RADIO",
+                        "radio_model",
+                        version="c-radio_v4-h",
+                        adaptor_names=adaptor_names,
+                        skip_validation=True,
+                    )
                 return model, CradioBackendInfo(backend="torchhub", adaptor_names=list(adaptor_names))
             except Exception as exc:  # pragma: no cover - requires network/cache
                 last_exc = exc
