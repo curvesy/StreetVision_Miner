@@ -230,7 +230,7 @@ def run_post_training_soup(
         "winner": "soup" if score_payload(soup_metrics) >= score_payload(current_metrics) else "single_best",
         "soup_report": soup_report,
     }
-    _write_json(soup_root / "comparison.json", comparison)
+    write_json(soup_root / "comparison.json", comparison)
     if score_payload(soup_metrics) >= score_payload(current_metrics):
         promoted = promote_directory(soup_artifact, out / f"{stage}_soup_best")
         return promoted, soup_metrics

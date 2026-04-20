@@ -79,7 +79,7 @@ def test_rank_collapse_report_ignores_empty_lora_dicts() -> None:
     assert rank_collapse_report(model) == {}
 
 
-def test_build_trainer_disables_hf_checkpoint_saves(tmp_path) -> None:
+def test_build_trainer_enables_best_checkpoint_recovery_for_stage1(tmp_path) -> None:
     from datasets import Dataset
 
     class DummyConfig:
@@ -119,8 +119,12 @@ def test_build_trainer_disables_hf_checkpoint_saves(tmp_path) -> None:
 
     trainer = build_trainer(DummyModel(), config, dataset, dataset, stage="stage1")
 
-    assert trainer.args.save_strategy.value == "no"
-    assert trainer.args.load_best_model_at_end is False
+    assert trainer.args.save_strategy.value == "epoch"
+    assert trainer.args.save_total_limit == 2
+    assert trainer.args.load_best_model_at_end is True
+    assert trainer.args.metric_for_best_model == "eval_mcc"
+    assert trainer.args.greater_is_better is True
+    assert trainer.args.max_grad_norm == 1.0
     assert trainer.args.auto_find_batch_size is True
     assert trainer.args.torch_empty_cache_steps == 4
     assert trainer.args.eval_accumulation_steps == 1

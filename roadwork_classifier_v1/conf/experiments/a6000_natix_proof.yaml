@@ -19,7 +19,7 @@ train:
     lr_lora: 0.00015
     lr_head_multiplier: 3.0
     batch_size: 4
-    grad_accum: 4
+    grad_accum: 8
     weight_decay: 0.10
     grad_clip: 1.0
   stage2:

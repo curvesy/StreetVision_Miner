@@ -25,7 +25,9 @@ def build_trainer(model, config: ExperimentConfig, train_dataset, eval_dataset, 
 
     output_dir = Path(os.path.expandvars(config.run.output_root)).expanduser() / config.run.name / stage
     stage_settings = _stage_settings(config, stage)
-    steps_per_epoch = max(len(train_dataset) // (stage_settings["batch_size"] * stage_settings["grad_accum"]), 1)
+    checkpoint_policy = _checkpoint_policy(stage)
+    effective_batch = max(stage_settings["batch_size"] * stage_settings["grad_accum"], 1)
+    steps_per_epoch = max((len(train_dataset) + effective_batch - 1) // effective_batch, 1)
     total_steps = max(steps_per_epoch * stage_settings["epochs"], 1)
     optimizer, scheduler = _build_stage_optimizer(model, config, stage, total_steps)
     bf16_mixed, fp16_mixed = _precision_flags()
@@ -44,11 +46,13 @@ def build_trainer(model, config: ExperimentConfig, train_dataset, eval_dataset, 
         remove_unused_columns=False,
         eval_strategy="epoch",
         eval_accumulation_steps=config.run.safety.eval_accumulation_steps,
-        save_strategy="no",
-        load_best_model_at_end=False,
-        metric_for_best_model="mcc",
-        greater_is_better=True,
+        save_strategy=checkpoint_policy["save_strategy"],
+        save_total_limit=checkpoint_policy["save_total_limit"],
+        load_best_model_at_end=checkpoint_policy["load_best_model_at_end"],
+        metric_for_best_model=checkpoint_policy["metric_for_best_model"],
+        greater_is_better=checkpoint_policy["greater_is_better"],
         logging_steps=25,
+        max_grad_norm=stage_settings["grad_clip"],
         torch_empty_cache_steps=config.run.safety.torch_empty_cache_steps,
         auto_find_batch_size=config.run.safety.auto_find_batch_size,
         report_to=[],
@@ -66,29 +70,51 @@ def build_trainer(model, config: ExperimentConfig, train_dataset, eval_dataset, 
     )
 
 
-def _stage_settings(config: ExperimentConfig, stage: str) -> dict[str, int]:
+def _stage_settings(config: ExperimentConfig, stage: str) -> dict[str, int | float]:
     if stage == "lp":
         return {
             "epochs": max(config.train.lp.epochs, 1),
             "batch_size": config.train.stage1.batch_size,
             "grad_accum": config.train.stage1.grad_accum,
+            "grad_clip": config.train.stage1.grad_clip,
         }
     if stage == "smoke":
         return {
             "epochs": max(config.train.smoke.epochs, 1),
             "batch_size": config.train.stage1.batch_size,
             "grad_accum": config.train.stage1.grad_accum,
+            "grad_clip": config.train.stage1.grad_clip,
         }
     if stage == "stage2":
         return {
             "epochs": max(config.train.stage2.epochs, 1),
             "batch_size": config.train.stage1.batch_size,
             "grad_accum": config.train.stage1.grad_accum,
+            "grad_clip": config.train.stage1.grad_clip,
         }
     return {
         "epochs": config.train.stage1.epochs,
         "batch_size": config.train.stage1.batch_size,
         "grad_accum": config.train.stage1.grad_accum,
+        "grad_clip": config.train.stage1.grad_clip,
+    }
+
+
+def _checkpoint_policy(stage: str) -> dict[str, object]:
+    if stage in {"stage1", "stage2"}:
+        return {
+            "save_strategy": "epoch",
+            "save_total_limit": 2,
+            "load_best_model_at_end": True,
+            "metric_for_best_model": "eval_mcc",
+            "greater_is_better": True,
+        }
+    return {
+        "save_strategy": "no",
+        "save_total_limit": None,
+        "load_best_model_at_end": False,
+        "metric_for_best_model": None,
+        "greater_is_better": None,
     }
 
 
