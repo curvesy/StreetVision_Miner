@@ -5,7 +5,7 @@ from roadwork_classifier_v1.config.schemas.data import DataConfig
 from roadwork_classifier_v1.config.schemas.experiment import ExperimentConfig
 from roadwork_classifier_v1.config.schemas.model import FeatureMode, ModelConfig
 from roadwork_classifier_v1.config.schemas.peft import PeftConfig
-from roadwork_classifier_v1.config.schemas.runtime import RunConfig
+from roadwork_classifier_v1.config.schemas.runtime import RunConfig, RuntimeSafetyConfig
 from roadwork_classifier_v1.config.schemas.train import (
     AugmentationConfig,
     EMAConfig,
@@ -29,6 +29,7 @@ __all__ = [
     "ModelConfig",
     "PeftConfig",
     "RunConfig",
+    "RuntimeSafetyConfig",
     "SmokeConfig",
     "SoupConfig",
     "Stage1Config",

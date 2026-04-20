@@ -3,6 +3,13 @@ inherits: cradiov4h_dual_lora_r64_pissa_lpft_wsd
 run:
   name: a6000_natix_baseline
   output_root: $HOME/runs/roadwork_v1
+  safety:
+    min_free_disk_gb: 25.0
+    min_free_vram_gb: 18.0
+    stage_start_reserved_headroom_gb: 5.0
+    torch_empty_cache_steps: 4
+    eval_accumulation_steps: 1
+    auto_find_batch_size: true
 
 data:
   preset: natix_default
@@ -18,4 +25,3 @@ soup:
 calibration:
   preset: temperature_ece_gate
   method: enhanced
-

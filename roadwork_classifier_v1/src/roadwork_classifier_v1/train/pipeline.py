@@ -32,6 +32,7 @@ from roadwork_classifier_v1.train.stages.lp import load_head_state, lp_passed, s
 from roadwork_classifier_v1.train.stages.stage2_partial import assert_stage2_artifact_if_complete
 from roadwork_classifier_v1.train.telemetry import append_run_registry, record_memory
 from roadwork_classifier_v1.train.trainer_factory import build_trainer
+from roadwork_classifier_v1.runtime.guards import assert_stage_start_vram, reset_cuda_allocator_state
 
 
 def run_full_pipeline(config: ExperimentConfig) -> dict[str, object]:
@@ -68,6 +69,8 @@ def run_smoke_stage(config: ExperimentConfig, datasets=None) -> dict[str, float]
     datasets = datasets or load_run_datasets(config, out)
     _processor, model = build_cradiov4(config.model)
     record_memory(out / "memory.jsonl", "smoke", "post_model_build")
+    reset_cuda_allocator_state()
+    assert_stage_start_vram(config.run.safety.min_free_vram_gb, "smoke")
     model = apply_lora_to_backbone(model, config.peft, output_dir=out / "smoke")
     trainer = build_trainer(
         model,
@@ -98,6 +101,8 @@ def run_lp_stage(config: ExperimentConfig, datasets=None) -> Path:
     datasets = datasets or load_run_datasets(config, out)
     _processor, model = build_cradiov4(config.model)
     record_memory(out / "memory.jsonl", "lp", "post_model_build")
+    reset_cuda_allocator_state()
+    assert_stage_start_vram(config.run.safety.min_free_vram_gb, "lp")
     freeze_backbone(model)
     trainer = build_trainer(
         model,
@@ -121,6 +126,8 @@ def run_stage1_stage(config: ExperimentConfig, datasets=None, lp_head: Path | No
     datasets = datasets or load_run_datasets(config, out)
     _processor, model = build_cradiov4(config.model)
     record_memory(out / "memory.jsonl", "stage1", "post_model_build")
+    reset_cuda_allocator_state()
+    assert_stage_start_vram(config.run.safety.min_free_vram_gb, "stage1")
     if lp_head is not None:
         load_head_state(model, lp_head)
     model = apply_lora_to_backbone(model, config.peft, output_dir=out / "stage1")
@@ -243,6 +250,11 @@ def run_stage2_stage(
     model = load_peft_artifact(model, stage1_artifact, merge=True)
     unfreeze_last_n_blocks(model, config.train.stage2.unfreeze_last_n)
     record_memory(out / "memory.jsonl", "stage2", "post_model_build")
+    reset_cuda_allocator_state()
+    assert_stage_start_vram(
+        config.run.safety.min_free_vram_gb + config.run.safety.stage_start_reserved_headroom_gb,
+        "stage2",
+    )
     ema = EMA(model, decay=config.train.ema.decay) if config.train.ema.enabled else None
     callbacks = []
     if ema is not None:

@@ -14,6 +14,7 @@ from roadwork_classifier_v1.config.schemas.peft import PeftConfig
 from roadwork_classifier_v1.config.schemas.runtime import RunConfig
 from roadwork_classifier_v1.config.schemas.train import TrainConfig
 from roadwork_classifier_v1.infer.tta import should_run_tta
+from roadwork_classifier_v1.runtime.guards import assert_min_free_disk
 from roadwork_classifier_v1.runtime.verify_stack import collect_versions
 from roadwork_classifier_v1.train.checkpointing import latest_valid_checkpoint
 from roadwork_classifier_v1.train.callbacks import rank_collapse_report
@@ -120,3 +121,18 @@ def test_build_trainer_disables_hf_checkpoint_saves(tmp_path) -> None:
 
     assert trainer.args.save_strategy.value == "no"
     assert trainer.args.load_best_model_at_end is False
+    assert trainer.args.auto_find_batch_size is True
+    assert trainer.args.torch_empty_cache_steps == 4
+    assert trainer.args.eval_accumulation_steps == 1
+    assert trainer.args.gradient_checkpointing is True
+    assert trainer.args.gradient_checkpointing_kwargs == {"use_reentrant": False}
+
+
+def test_disk_guard_fails_when_free_space_is_too_low(tmp_path, monkeypatch) -> None:
+    from collections import namedtuple
+    import shutil
+
+    usage = namedtuple("usage", ["total", "used", "free"])
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: usage(total=100, used=95, free=5))
+    with pytest.raises(RuntimeError):
+        assert_min_free_disk(tmp_path, 1.0)

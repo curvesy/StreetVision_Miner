@@ -10,6 +10,7 @@ from typing import Any
 from roadwork_classifier_v1.config.schema import ExperimentConfig
 from roadwork_classifier_v1.data.datasets import load_dataset_with_transforms
 from roadwork_classifier_v1.data.transforms import build_eval_transform, build_train_transform
+from roadwork_classifier_v1.runtime.guards import assert_min_free_disk, cuda_snapshot
 from roadwork_classifier_v1.runtime.verify_stack import write_stack_report
 from roadwork_classifier_v1.runtime.versions import write_run_versions
 
@@ -21,9 +22,12 @@ def run_dir(config: ExperimentConfig) -> Path:
 def initialize_run(config: ExperimentConfig) -> Path:
     out = run_dir(config)
     out.mkdir(parents=True, exist_ok=True)
+    runtime_root = expand_path(config.run.output_root)
+    disk = assert_min_free_disk(runtime_root, config.run.safety.min_free_disk_gb)
     write_json(out / "config.resolved.json", config.model_dump(mode="json"))
     write_stack_report(out / "stack_report.json")
     write_run_versions(out / "versions.json", config_path=out / "config.resolved.json")
+    write_json(out / "runtime_preflight.json", {"disk": disk, "cuda": cuda_snapshot()})
     return out
 
 
