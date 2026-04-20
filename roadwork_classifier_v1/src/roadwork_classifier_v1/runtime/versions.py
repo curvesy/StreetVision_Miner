@@ -18,7 +18,11 @@ def git_commit() -> str:
 
 
 def file_sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def write_run_versions(path: Path, config_path: Path | None = None) -> dict[str, object]:
@@ -28,4 +32,3 @@ def write_run_versions(path: Path, config_path: Path | None = None) -> dict[str,
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
     return report
-

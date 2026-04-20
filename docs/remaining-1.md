@@ -691,3 +691,147 @@ The biggest remaining gaps are now:
 
   If you want, next I can turn this into a file-by-file implementation queue for roadwork_classifier_v1/ so we execute it in the right order
   without missing anything.
+• No, that is not me being overly conservative. It is me separating correctness work from opportunistic modernization.
+
+  For your current situation, not doing those changes now does not hurt you in the important sense.
+
+  What would hurt you now:
+
+  - rerunning on contaminated data
+  - merging a broad refactor with multiple moving parts
+  - changing data pipeline, model loader,That is not me being conservative for the sake of it. It is me separating:
+  - correctness blockers
+  - performance/modernization ideas
+  - architecture churn
+
+  Right now your proven blocker was:
+
+  - duplicate leakage
+  - split contamination
+  - invalid validation metrics
+
+  None of these are fixed by:
+
+  - torchvision v2
+  - polars
+  - torch.compile
+  - cleanlab
+  - timm loader rewrite
+  - datasets 3.x
+
+  So if you ask “does not doing those now hurt me?”, the honest answer is:
+
+  - it does not hurt you on the main correctness path
+  - it may delay some future speed/maintainability improvements
+  - but it avoids introducing fresh bugs while you are still stabilizing the data pipeline
+
+  That is not timidity. That is staged engineering.
+
+  On the branch-count logging in _build_group_keys
+
+  Yes, that is worth doing.
+
+  That is small, useful, and directly related to the current split integrity question.
+
+  Because right now the only subtle thing I still want visibility into is:
+
+  - how many rows use sequence_id
+  - how many fall back to timestamp
+  - how many fall back to source+sample
+  - how much of the data is actually protected by strong grouping
+
+  That is exactly the kind of instrumentation you should add now.
+
+  So:
+
+  - approve branch-count logging in _build_group_keys
+  - that is good operational visibility
+  - that is not scope creep
+
+  What happens if you do the other modernizations now
+
+  Item by item:
+
+  1. albumentations → torchvision v2
+
+  - Could be fine.
+  - Could also subtly change augmentation behavior and training distribution.
+  - It does not solve leakage.
+  - Doing it now mixes data-pipeline validation with augmentation migration.
+
+  2. HF loader → timm rewrite
+
+  - Could break model-loading assumptions, feature outputs, adapter behavior, or preprocessing.
+  - Zero benefit for your current blocker.
+
+  3. pandas → polars
+
+  - Good in principle.
+  - But your blocker path is not pandas-heavy right now.
+  - Mostly noise for this patch.
+
+  4. cleanlab
+
+  - Useful later for data quality.
+  - Not needed to fix exact duplicate leakage already proven by sha256.
+
+  5. torch.compile
+
+  - Can help throughput.
+  - Can also introduce compile/debug friction.
+  - Does not solve the contaminated-split issue.
+
+  6. datasets 3.x
+
+  - Might improve streaming performance.
+  - Also changes a dependency you already have working on the rental.
+  - Not the right thing to mix into a leakage repair.
+
+  So no, skipping them now does not “hurt” you in the meaningful way.
+  What hurts you is mixing multiple categories of change before you have a clean baseline.
+
+  Professional way to think about it
+
+  Phase 1:
+
+  - make the data valid
+  - make validation trustworthy
+  - get one clean proof run
+  - get one clean baseline run
+
+  Phase 2:
+
+  - modernize and optimize
+  - benchmark one change at a time
+
+  That is how you know whether an improvement actually helped.
+
+  If you change:
+
+  - splitter
+  - dedup
+  - leakage audit
+  - loader
+  - transforms
+  - datasets version
+  - compile mode
+
+  all at once, then when something changes you won’t know why.
+
+  So my actual answer
+
+  - Logging branch counts in _build_group_keys: yes, do it
+  - The “not worth changing now” list: not because I’m timid, but because those are second-phase improvements, not current blockers
+  - If you want to be aggressive, do it in the right order:
+      1. finish leakage fix
+      2. get clean proof/baseline
+      3. then pick one modernization at a time
+
+  If you want the strongest answer:
+
+  Skipping those now does not hurt your correctness.
+  Doing them now can hurt your debugging velocity.
+
+  That is the real tradeoff.
+
+  If you want, I can suggest the exact branch-count logging payload to add in _build_group_keys so it is useful and not noisy.
