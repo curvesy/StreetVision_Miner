@@ -5,13 +5,25 @@ from __future__ import annotations
 from dataclasses import dataclass
 from itertools import islice
 import gc
+import logging
 from typing import Iterable
 
 from datasets import load_dataset
 
 
+_log = logging.getLogger(__name__)
+
 HF_DATASET = "natix-network-org/roadwork"
 ACTIVE_ALTERATIONS = {"Partially Blocked", "Blocked", "Lane Closure", "Detour", "Narrowed"}
+
+# Counter incremented each time a NATIX row arrives with a label outside {0, 1}.
+# `prepare_dataset` reads it at the end to log upstream dirtiness.
+LABEL_OUT_OF_RANGE_COUNT = 0
+
+
+def reset_label_out_of_range_counter() -> None:
+    global LABEL_OUT_OF_RANGE_COUNT
+    LABEL_OUT_OF_RANGE_COUNT = 0
 
 
 @dataclass(frozen=True)
@@ -62,12 +74,17 @@ def prepare_natix_records(max_samples: int | None = None) -> list[PreparedNatixR
 
 
 def _resolved_label(metadata: dict[str, object]) -> int:
-    label = int(metadata.get("label", 0))
+    global LABEL_OUT_OF_RANGE_COUNT
+    raw = metadata.get("label", 0)
+    label = int(raw) if raw is not None else 0
+    if label not in (0, 1):
+        LABEL_OUT_OF_RANGE_COUNT += 1
+        _log.warning("NATIX row has out-of-range label=%r; clamping to {0,1}.", raw)
     if label == 0:
         alteration = str(metadata.get("travel_alteration", "") or "")
         if any(value in alteration for value in ACTIVE_ALTERATIONS):
             return 1
-    return label
+    return 1 if label >= 1 else 0
 
 
 def _sample_id(index: int, metadata: dict[str, object]) -> str:

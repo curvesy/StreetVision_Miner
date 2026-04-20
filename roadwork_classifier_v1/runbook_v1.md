@@ -144,7 +144,16 @@ find "$NATIX_ROOT/images" -type f | wc -l
 head -n 2 "$NATIX_ROOT/manifest.jsonl" | jq .
 ```
 
-Expect ~128 images and manifest rows with `image_path`, `label`, `split`, `domain_type`.
+Expect ~128 images. Each row in `manifest.jsonl` has exactly these fields:
+`sample_id`, `image_path`, `label`, `source`, `sequence_id`, `timestamp`, `sha256`
+(plus `travel_alteration` / `scene_description` when non-empty).
+
+`split` and `domain_type` are **not** in `manifest.jsonl`. `split` is added later
+by `split-data` into `split_manifest.json`. `domain_type` does not exist in the
+pipeline.
+
+Validation gate: `validate-data` must return `passed: true` on **all three**
+leakage layers (exact / sequence / temporal) before training.
 
 ## Step 12 — config-check + preflight + validate-data (2 min)
 

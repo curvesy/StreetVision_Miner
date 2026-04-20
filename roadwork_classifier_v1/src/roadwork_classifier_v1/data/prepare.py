@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from dataclasses import dataclass
 from datetime import datetime, UTC
 from pathlib import Path
 
 from roadwork_classifier_v1.data.sources import HF_DATASET, iter_natix_records
+from roadwork_classifier_v1.data.sources import natix as _natix
 from roadwork_classifier_v1.runtime.versions import file_sha256
+
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -19,8 +24,11 @@ class PrepareDataResult:
     manifest_path: Path
     dataset_info_path: Path
     total: int
+    total_seen: int
+    n_duplicates_dropped: int
     label_counts: dict[str, int]
     manifest_sha256: str
+    label_out_of_range_count: int
 
 
 def prepare_dataset(
@@ -56,19 +64,43 @@ def prepare_natix_dataset(
 
     del threads
 
-    total = 0
+    _natix.reset_label_out_of_range_counter()
+
+    total_seen = 0
+    total_written = 0
+    n_duplicates = 0
+    seen_sha256: set[str] = set()
     label_counts = {"0": 0, "1": 0}
+
     with manifest_path.open("w", encoding="utf-8") as handle:
         for index, record in enumerate(iter_natix_records(max_samples=max_samples)):
+            total_seen += 1
             prepared = _prepare_one(images_dir, index, record)
+            sha = prepared["sha256"]
+            if sha in seen_sha256:
+                # Drop byte-duplicate: remove the JPEG we just wrote, skip the manifest row.
+                dup_path = images_dir / Path(prepared["image_path"]).name
+                try:
+                    dup_path.unlink(missing_ok=True)
+                except OSError:
+                    _log.warning("Failed to delete duplicate image %s", dup_path)
+                n_duplicates += 1
+                continue
+            seen_sha256.add(sha)
             handle.write(json.dumps(prepared, sort_keys=True) + "\n")
             label_counts[str(int(prepared["label"]))] += 1
-            total += 1
-            if total % 500 == 0:
-                print(f"[prepare-data] prepared {total} records", flush=True)
+            total_written += 1
+            if total_written % 500 == 0:
+                print(f"[prepare-data] wrote {total_written} unique records (seen {total_seen})", flush=True)
 
-    if total == 0:
+    if total_written == 0:
         raise RuntimeError("No NATIX records were prepared.")
+
+    oor = int(_natix.LABEL_OUT_OF_RANGE_COUNT)
+    _log.info(
+        "NATIX prepare complete: %d unique / %d seen (%d duplicates dropped, %d out-of-range labels clamped).",
+        total_written, total_seen, n_duplicates, oor,
+    )
 
     dataset_info = {
         "prepared_at_utc": datetime.now(UTC).isoformat(),
@@ -77,7 +109,10 @@ def prepare_natix_dataset(
         "output_dir": str(output_dir),
         "images_dir": str(images_dir),
         "manifest_path": str(manifest_path),
-        "total": total,
+        "total": total_written,
+        "total_seen": total_seen,
+        "n_duplicates_dropped": n_duplicates,
+        "label_out_of_range_count": oor,
         "label_counts": label_counts,
         "max_samples": max_samples,
     }
@@ -91,9 +126,12 @@ def prepare_natix_dataset(
         output_dir=output_dir,
         manifest_path=manifest_path,
         dataset_info_path=dataset_info_path,
-        total=total,
+        total=total_written,
+        total_seen=total_seen,
+        n_duplicates_dropped=n_duplicates,
         label_counts=label_counts,
         manifest_sha256=manifest_sha,
+        label_out_of_range_count=oor,
     )
 
 

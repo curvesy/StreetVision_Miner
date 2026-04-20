@@ -81,22 +81,46 @@ def test_validate_export_tree(tmp_path) -> None:
 
 
 def test_group_aware_split_policy_keeps_sequences_isolated() -> None:
+    # 40 sequences (20 per class) × 3 frames each = 120 rows.
+    # Enough groups per class to support a 4-way stratified group split.
+    from datetime import date, timedelta
+
+    n_sequences = 40
+    per_seq = 3
+    base = date(2024, 1, 1)
+    image_paths: list[str] = []
+    labels: list[int] = []
+    sources: list[str] = []
+    sequence_ids: list[str] = []
+    timestamps: list[str] = []
+    counter = 0
+    for s in range(n_sequences):
+        label = s % 2
+        day = (base + timedelta(days=s)).isoformat()
+        for f in range(per_seq):
+            image_paths.append(f"img_seq{s}_f{f}.jpg")
+            labels.append(label)
+            sources.append("natix")
+            sequence_ids.append(f"s{s}")
+            timestamps.append(f"{day}T10:00:{counter % 60:02d}")
+            counter += 1
+
     dataset = Dataset.from_dict(
         {
-            "image_path": [f"img_{index}.jpg" for index in range(12)],
-            "label": [0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1],
-            "source": ["natix"] * 12,
-            "sequence_id": ["s1", "s1", "s2", "s2", "s3", "s3", "s4", "s4", "s5", "s5", "s6", "s6"],
-            "timestamp": [f"2026-01-0{1 + index // 2}T00:00:00Z" for index in range(12)],
+            "image_path": image_paths,
+            "label": labels,
+            "source": sources,
+            "sequence_id": sequence_ids,
+            "timestamp": timestamps,
         }
     )
     config = SimpleNamespace(
         label_column="label",
         source_column="source",
         sequence_column="sequence_id",
-        val_model_split=0.20,
-        val_calib_split=0.20,
-        test_split=0.20,
+        val_model_split=0.15,
+        val_calib_split=0.10,
+        test_split=0.10,
         split_policy="source_sequence_time_aware",
     )
     splits = create_stratified_splits(dataset, config, seed=7)
