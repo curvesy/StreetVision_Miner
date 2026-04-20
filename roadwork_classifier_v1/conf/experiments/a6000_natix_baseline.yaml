@@ -2,7 +2,7 @@ inherits: cradiov4h_dual_lora_r64_pissa_lpft_wsd
 
 run:
   name: a6000_natix_baseline
-  output_root: $HOME/runs/roadwork_v1
+  output_root: $ROADWORK_RUNS
   safety:
     min_free_disk_gb: 25.0
     min_free_vram_gb: 18.0
@@ -13,7 +13,7 @@ run:
 
 data:
   preset: natix_default
-  manifest_path: $HOME/data/natix/manifest.jsonl
+  manifest_path: $NATIX_ROOT/manifest.jsonl
 
 soup:
   method: greedy

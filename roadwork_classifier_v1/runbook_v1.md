@@ -2,7 +2,7 @@
 
 End-to-end, 16 steps. Every command is single-line safe. Use `.venv/bin/...` directly (not `uv run`) so uv auto-sync cannot revert your torch install.
 
-**Target box:** RunPod Ubuntu 24.04 + RTX A6000 (48 GB), driver supports CUDA 12.8. No `/workspace` network volume — everything under `/home/ubuntu`. Before teardown, `scp` the export tarball to your laptop.
+**Target box:** RunPod Ubuntu 24.04 + RTX A6000 (48 GB), driver supports CUDA 12.8. Storage is variable-driven so you can point cache, data, and runs at the largest disk on the machine. Before teardown, `scp` the export tarball to your laptop.
 
 **Hard rule:** if any step fails, STOP and fix before moving on. Paid GPU idle time is expensive.
 
@@ -49,19 +49,23 @@ ls
 
 Must list `pyproject.toml, src, conf, tests, uv.lock, runbook_v1.md`.
 
-## Step 5 — Env file with UV_NO_SYNC=1 (2 min)
+## Step 5 — Storage + env file with UV_NO_SYNC=1 (2 min)
 
 ```
 rm -f ~/.rwenv
-{ echo 'source $HOME/.local/bin/env'; echo 'export UV_NO_SYNC=1'; echo 'export HF_HOME=$HOME/cache/hf'; echo 'export HUGGINGFACE_HUB_CACHE=$HOME/cache/hf/hub'; echo 'export TRANSFORMERS_CACHE=$HOME/cache/hf/transformers'; echo 'export TORCH_HOME=$HOME/cache/torch'; echo 'export HF_XET_HIGH_PERFORMANCE=1'; echo 'export ROADWORK_REPO=$HOME/Drive_new/roadwork_classifier_v1'; echo 'export NATIX_ROOT=$HOME/data/natix'; echo 'export PYTHONUNBUFFERED=1'; } > ~/.rwenv
+{ echo 'source $HOME/.local/bin/env'; echo 'export UV_NO_SYNC=1'; echo 'export ROADWORK_BASE=$HOME/roadwork_storage'; echo 'export HF_HOME=$ROADWORK_BASE/cache/hf'; echo 'export HUGGINGFACE_HUB_CACHE=$HF_HOME/hub'; echo 'export TRANSFORMERS_CACHE=$HF_HOME/transformers'; echo 'export TORCH_HOME=$ROADWORK_BASE/cache/torch'; echo 'export HF_XET_HIGH_PERFORMANCE=1'; echo 'export ROADWORK_REPO=$HOME/Drive_new/roadwork_classifier_v1'; echo 'export NATIX_ROOT=$ROADWORK_BASE/data/natix'; echo 'export ROADWORK_RUNS=$ROADWORK_BASE/runs/roadwork_v1'; echo 'export PYTHONUNBUFFERED=1'; } > ~/.rwenv
 echo 'source ~/.rwenv' >> ~/.bashrc
 source ~/.rwenv
-mkdir -p $HOME/cache/hf $HOME/data $HOME/runs
+mkdir -p "$HF_HOME" "$TORCH_HOME" "$NATIX_ROOT" "$ROADWORK_RUNS"
 cat ~/.rwenv
 echo "REPO=$ROADWORK_REPO"
+df -h "$HOME"
+du -sh "$ROADWORK_BASE" 2>/dev/null || true
 ```
 
 `UV_NO_SYNC=1` is the critical line — it prevents `uv run` from silently re-resolving and reverting your CUDA-specific torch wheel.
+
+If the rental exposes a larger mount than `$HOME`, point `ROADWORK_BASE` there before continuing.
 
 ## Step 6 — Python 3.12 + deps from lockfile (5 min)
 
@@ -147,7 +151,7 @@ Expect ~128 images and manifest rows with `image_path`, `label`, `split`, `domai
 ```
 cd "$ROADWORK_REPO"
 .venv/bin/roadwork-v1 config-check --config conf/experiments/a6000_natix_baseline.yaml
-.venv/bin/roadwork-v1 preflight --run-dir $HOME/runs/preflight
+.venv/bin/roadwork-v1 preflight --run-dir "$ROADWORK_RUNS/preflight"
 .venv/bin/roadwork-v1 validate-data --config conf/experiments/a6000_natix_baseline.yaml
 ```
 
@@ -157,7 +161,7 @@ Stop here if `validate-data` fails — do not train on a broken manifest.
 
 ```
 cd "$ROADWORK_REPO"
-.venv/bin/roadwork-v1 gpu-smoke --config conf/experiments/a6000_natix_baseline.yaml --max-samples 128 2>&1 | tee $HOME/runs/smoke.log
+.venv/bin/roadwork-v1 gpu-smoke --config conf/experiments/a6000_natix_baseline.yaml --max-samples 128 2>&1 | tee "$ROADWORK_RUNS/smoke.log"
 ```
 
 Watch VRAM in the right tmux pane — expect 20–35 GB. If it hits 47 GB or OOMs, edit `conf/experiments/a6000_natix_baseline.yaml` and halve `per_device_train_batch_size` (or edit the underlying `conf/train/stage1/*` if that's where it lives), then retry.
@@ -175,7 +179,7 @@ Only after smoke is green.
 ```
 rm -rf "$NATIX_ROOT"
 cd "$ROADWORK_REPO"
-.venv/bin/roadwork-v1 prepare-data --source natix --output "$NATIX_ROOT" --threads 16 2>&1 | tee $HOME/runs/prepare.log
+.venv/bin/roadwork-v1 prepare-data --source natix --output "$NATIX_ROOT" --threads 16 2>&1 | tee "$ROADWORK_RUNS/prepare.log"
 .venv/bin/roadwork-v1 validate-data --config conf/experiments/a6000_natix_baseline.yaml
 du -sh "$NATIX_ROOT"
 ```
@@ -186,9 +190,9 @@ End-to-end small run: LP → Stage1 (4 ep) → soup → calibration → export.
 
 ```
 cd "$ROADWORK_REPO"
-.venv/bin/roadwork-v1 train --config conf/experiments/a6000_natix_proof.yaml 2>&1 | tee $HOME/runs/proof.log
-.venv/bin/roadwork-v1 validate-export --export-dir $HOME/runs/roadwork_v1/a6000_natix_proof/export
-FIRST_IMG=$(find $NATIX_ROOT/images -type f | head -1); .venv/bin/roadwork-v1 predict-export --export-dir $HOME/runs/roadwork_v1/a6000_natix_proof/export --image "$FIRST_IMG"
+.venv/bin/roadwork-v1 train --config conf/experiments/a6000_natix_proof.yaml 2>&1 | tee "$ROADWORK_RUNS/proof.log"
+.venv/bin/roadwork-v1 validate-export --export-dir "$ROADWORK_RUNS/a6000_natix_proof/export"
+FIRST_IMG=$(find "$NATIX_ROOT/images" -type f | head -1); .venv/bin/roadwork-v1 predict-export --export-dir "$ROADWORK_RUNS/a6000_natix_proof/export" --image "$FIRST_IMG"
 ```
 
 Proof passes = your whole pipeline is proven end-to-end.
@@ -199,10 +203,10 @@ Proof passes = your whole pipeline is proven end-to-end.
 
 ```
 cd "$ROADWORK_REPO"
-.venv/bin/roadwork-v1 train --config conf/experiments/a6000_lr_5e5_r64.yaml 2>&1 | tee $HOME/runs/lr_5e5.log
-.venv/bin/roadwork-v1 train --config conf/experiments/a6000_lr_1e4_r64.yaml 2>&1 | tee $HOME/runs/lr_1e4.log
-.venv/bin/roadwork-v1 train --config conf/experiments/a6000_lr_2e4_r64.yaml 2>&1 | tee $HOME/runs/lr_2e4.log
-for lr in 5e5 1e4 2e4; do echo "=== lr=$lr ==="; jq '.mcc,.accuracy,.f1' $HOME/runs/roadwork_v1/a6000_lr_${lr}_r64/test_metrics.json 2>/dev/null; done
+.venv/bin/roadwork-v1 train --config conf/experiments/a6000_lr_5e5_r64.yaml 2>&1 | tee "$ROADWORK_RUNS/lr_5e5.log"
+.venv/bin/roadwork-v1 train --config conf/experiments/a6000_lr_1e4_r64.yaml 2>&1 | tee "$ROADWORK_RUNS/lr_1e4.log"
+.venv/bin/roadwork-v1 train --config conf/experiments/a6000_lr_2e4_r64.yaml 2>&1 | tee "$ROADWORK_RUNS/lr_2e4.log"
+for lr in 5e5 1e4 2e4; do echo "=== lr=$lr ==="; jq '.mcc,.accuracy,.f1' "$ROADWORK_RUNS/a6000_lr_${lr}_r64/test_metrics.json" 2>/dev/null; done
 ```
 
 Pick the winning LR.
@@ -211,17 +215,17 @@ Pick the winning LR.
 
 ```
 cd "$ROADWORK_REPO"
-.venv/bin/roadwork-v1 train --config conf/experiments/a6000_natix_baseline.yaml 2>&1 | tee $HOME/runs/baseline.log
-.venv/bin/roadwork-v1 train --config conf/experiments/a6000_dora_r32.yaml 2>&1 | tee $HOME/runs/dora.log
-for name in a6000_natix_baseline a6000_dora_r32; do echo "=== $name ==="; jq '.mcc,.accuracy,.f1,.natix_reward' $HOME/runs/roadwork_v1/$name/test_metrics.json 2>/dev/null; done
+.venv/bin/roadwork-v1 train --config conf/experiments/a6000_natix_baseline.yaml 2>&1 | tee "$ROADWORK_RUNS/baseline.log"
+.venv/bin/roadwork-v1 train --config conf/experiments/a6000_dora_r32.yaml 2>&1 | tee "$ROADWORK_RUNS/dora.log"
+for name in a6000_natix_baseline a6000_dora_r32; do echo "=== $name ==="; jq '.mcc,.accuracy,.f1,.natix_reward' "$ROADWORK_RUNS/$name/test_metrics.json" 2>/dev/null; done
 ```
 
 ### 16c. Package the winner
 
 ```
 WINNER=a6000_natix_baseline
-cd $HOME/runs/roadwork_v1/$WINNER && tar -czf $HOME/${WINNER}-export.tar.gz export/ test_metrics.json calibration/ 2>/dev/null || tar -czf $HOME/${WINNER}-export.tar.gz export/ test_metrics.json
-ls -lh $HOME/${WINNER}-export.tar.gz
+cd "$ROADWORK_RUNS/$WINNER" && tar -czf "$HOME/${WINNER}-export.tar.gz" export/ test_metrics.json calibration/ 2>/dev/null || tar -czf "$HOME/${WINNER}-export.tar.gz" export/ test_metrics.json
+ls -lh "$HOME/${WINNER}-export.tar.gz"
 ```
 
 ### 16d. Download to your laptop (run on your LAPTOP, not the rental)
@@ -230,7 +234,7 @@ Grab the SSH host/port from the RunPod UI:
 
 ```
 scp -P <RUNPOD_PORT> ubuntu@<RUNPOD_HOST>:/home/ubuntu/a6000_natix_baseline-export.tar.gz ~/Downloads/
-scp -P <RUNPOD_PORT> ubuntu@<RUNPOD_HOST>:/home/ubuntu/runs/*.log ~/Downloads/rental1_logs/
+scp -P <RUNPOD_PORT> ubuntu@<RUNPOD_HOST>:/home/ubuntu/roadwork_storage/runs/roadwork_v1/*.log ~/Downloads/rental1_logs/
 tar -tzf ~/Downloads/a6000_natix_baseline-export.tar.gz | head
 ```
 

@@ -24,7 +24,7 @@ def test_loads_a6000_configs_with_soup_overrides() -> None:
     proof = load_experiment_config(CONF_ROOT / "a6000_natix_proof.yaml")
 
     assert baseline.run.name == "a6000_natix_baseline"
-    assert baseline.data.manifest_path == "$HOME/data/natix/manifest.jsonl"
+    assert baseline.data.manifest_path == "$NATIX_ROOT/manifest.jsonl"
     assert baseline.soup.method == "greedy"
     assert baseline.soup.candidate_source == "ema_candidates"
     assert baseline.calibration.method == "enhanced"

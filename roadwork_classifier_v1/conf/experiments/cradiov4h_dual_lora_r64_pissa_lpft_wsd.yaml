@@ -1,6 +1,6 @@
 run:
   name: cradiov4h_dual_lora_r64_pissa_lpft_wsd
-  output_root: runs_v1
+  output_root: $ROADWORK_RUNS
 
 model:
   preset: cradiov4_h_dual_512
@@ -19,4 +19,3 @@ calibration:
 
 tta:
   preset: selective_identity_first
-
