@@ -8,6 +8,7 @@ reward first, MCC second.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Callable
 
@@ -24,6 +25,8 @@ from roadwork_classifier_v1.train.soup.peft import (
     load_peft_artifact_state,
     save_peft_artifact_state,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def explicit_stage_candidates(run_dir: Path, stage: str) -> list[Path]:
@@ -80,10 +83,11 @@ def run_soup_stage(
 
 
 def _rank_candidates(config: ExperimentConfig, datasets, candidate_artifacts: list[Path]) -> list[tuple[Path, dict[str, float]]]:
-    scored = [
-        (artifact, evaluate_artifact_on_split(config, datasets, artifact, "val_model"))
-        for artifact in candidate_artifacts
-    ]
+    scored = []
+    total = len(candidate_artifacts)
+    for index, artifact in enumerate(candidate_artifacts, start=1):
+        logger.info("Soup ranking candidate %d/%d: %s", index, total, artifact)
+        scored.append((artifact, evaluate_artifact_on_split(config, datasets, artifact, "val_model")))
     scored.sort(key=lambda item: score_payload(item[1]), reverse=True)
     return scored
 

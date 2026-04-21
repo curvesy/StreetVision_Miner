@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Literal
 
@@ -19,6 +20,7 @@ from roadwork_classifier_v1.train.trainer_factory import build_trainer
 
 
 ArtifactType = Literal["auto", "peft", "full"]
+logger = logging.getLogger(__name__)
 
 
 def load_model_from_artifact(
@@ -95,7 +97,7 @@ def predict_artifact_on_split(
         expected_artifact_type=expected_artifact_type,
         expected_stage=expected_stage,
     )
-    model.eval()
+    model = _prepare_model_for_inference(model)
     if config.tta.enabled:
         allowed_views = _select_allowed_tta_views(model, datasets, config, split)
         return _predict_with_tta(model, datasets[split], config, allowed_view_names=allowed_views)
@@ -135,6 +137,7 @@ def _predict_with_tta(model, dataset, config: ExperimentConfig, *, allowed_view_
     labels = []
     image_column = config.data.image_column
     label_column = config.data.label_column
+    logger.info("TTA predict start: split_size=%d views=%s", len(dataset), sorted(allowed_view_names or set()))
     for index in range(len(dataset)):
         sample = dataset[index]
         image = sample.get(image_column, sample.get("image_path", sample.get("image")))
@@ -142,6 +145,8 @@ def _predict_with_tta(model, dataset, config: ExperimentConfig, *, allowed_view_
             aggregate_selective_tta(model, image, config, allowed_view_names=allowed_view_names).detach().cpu().numpy()[0]
         )
         labels.append(int(sample.get("label", sample.get(label_column, sample.get("labels")))))
+        if (index + 1) % 200 == 0:
+            logger.info("TTA predict progress: %d/%d", index + 1, len(dataset))
     return np.asarray(logits), np.asarray(labels)
 
 
@@ -153,6 +158,7 @@ def _select_allowed_tta_views(model, datasets, config: ExperimentConfig, split: 
         return {config.tta.views[0].name}
 
     base_name = config.tta.views[0].name
+    logger.info("Selecting TTA views for split=%s using calibration_split=%d", split, len(calibration_split))
     base_logits, base_labels = _predict_with_tta(model, calibration_split, config, allowed_view_names={base_name})
     base_score = float(compute_binary_metrics(base_logits, base_labels)["mcc"])
     allowed = {base_name}
@@ -170,4 +176,12 @@ def _select_allowed_tta_views(model, datasets, config: ExperimentConfig, split: 
 
         if validate_tta_view(base_score, _score, min_delta=min_delta):
             allowed.add(view.name)
+    logger.info("Selected TTA views for split=%s: %s", split, sorted(allowed))
     return allowed
+
+
+def _prepare_model_for_inference(model):
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = model.to(device)
+    model.eval()
+    return model

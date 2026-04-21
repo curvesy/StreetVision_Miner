@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import nullcontext
 
 import numpy as np
 import torch
@@ -54,18 +55,39 @@ def aggregate_selective_tta(model, image, config, *, allowed_view_names: set[str
         views.append(tensor)
     if not views:
         raise ValueError("TTA requires at least one configured view")
-    base = model(pixel_values=views[0].unsqueeze(0)).logits.float()
+    device = _model_device(model)
+    batch = torch.stack(views).to(device, non_blocking=True)
+
+    with torch.inference_mode():
+        autocast_ctx = _autocast_context(device)
+        with autocast_ctx:
+            logits_batch = model(pixel_values=batch).logits.float()
+
+    base = logits_batch[:1]
     base_prob = torch.softmax(base, dim=-1)[:, 1]
     if not config.tta.enabled or not bool(should_run_tta(base_prob, config.tta.confidence_skip).item()):
         return base
 
-    logits = [base]
-    base_pred = int((base_prob >= 0.5).item())
-    for view in views[1:]:
-        current = model(pixel_values=view.unsqueeze(0)).logits.float()
-        current_prob = torch.softmax(current, dim=-1)[:, 1]
-        current_pred = int((current_prob >= 0.5).item())
-        if config.tta.aggregate == "stable_mean_logits" and current_pred != base_pred:
-            continue
-        logits.append(current)
-    return torch.stack(logits).mean(dim=0)
+    if logits_batch.shape[0] == 1:
+        return base
+
+    if config.tta.aggregate != "stable_mean_logits":
+        return logits_batch.mean(dim=0, keepdim=True)
+
+    probs = torch.softmax(logits_batch, dim=-1)[:, 1]
+    preds = (probs >= 0.5).to(torch.int64)
+    keep = preds == preds[0]
+    return logits_batch[keep].mean(dim=0, keepdim=True)
+
+
+def _model_device(model) -> torch.device:
+    try:
+        return next(model.parameters()).device
+    except StopIteration:
+        return torch.device("cpu")
+
+
+def _autocast_context(device: torch.device):
+    if device.type != "cuda":
+        return nullcontext()
+    return torch.autocast(device_type="cuda", dtype=torch.bfloat16)
