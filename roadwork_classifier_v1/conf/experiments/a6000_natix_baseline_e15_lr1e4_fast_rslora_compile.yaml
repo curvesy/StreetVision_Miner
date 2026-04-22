@@ -1,0 +1,10 @@
+inherits: a6000_natix_baseline_e15_lr1e4_fast
+
+run:
+  name: a6000_natix_baseline_e15_lr1e4_fast_rslora_compile
+
+model:
+  torch_compile: true
+
+peft:
+  use_rslora: true
