@@ -1,15 +1,18 @@
 inherits: a6000_natix_baseline
 
 run:
-  name: a6000_natix_baseline_e15_lr1e4_fast
+  name: a6000_e10_cos_lr1e4_primary
 
 model:
   gradient_checkpointing: false
+  torch_compile: true
 
 train:
-  preset: lpft_wsd
   stage1:
-    epochs: 15
+    epochs: 10
+    scheduler: cosine
     lr_lora: 0.0001
+    lr_head_multiplier: 1.5
     batch_size: 8
     grad_accum: 4
+    weight_decay: 0.15

@@ -1,0 +1,8 @@
+inherits: a6000_natix_baseline_e15_lr1e4_fast
+
+run:
+  name: a6000_e10_cos_lr1e4_rslora_alpha8
+
+peft:
+  use_rslora: true
+  alpha: 8

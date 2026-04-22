@@ -8,6 +8,7 @@ training engine while still preventing invalid optimizer groups.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 from pathlib import Path
 
@@ -40,7 +41,7 @@ def build_trainer(model, config: ExperimentConfig, train_dataset, eval_dataset, 
         num_train_epochs=stage_settings["epochs"],
         bf16=bf16_mixed,
         fp16=fp16_mixed,
-        torch_compile=False,
+        torch_compile=config.model.torch_compile,
         gradient_checkpointing=config.model.gradient_checkpointing,
         gradient_checkpointing_kwargs={"use_reentrant": False},
         remove_unused_columns=False,
@@ -55,7 +56,7 @@ def build_trainer(model, config: ExperimentConfig, train_dataset, eval_dataset, 
         max_grad_norm=stage_settings["grad_clip"],
         torch_empty_cache_steps=config.run.safety.torch_empty_cache_steps,
         auto_find_batch_size=config.run.safety.auto_find_batch_size,
-        report_to=[],
+        report_to=["wandb"] if _wandb_enabled() else [],
     )
     return Trainer(
         model=model,
@@ -134,15 +135,22 @@ def _build_stage_optimizer(model, config: ExperimentConfig, stage: str, total_st
             betas=(0.9, config.train.wsd.beta2_stable),
             fused=fused_ok,
         )
-        scheduler = build_wsd_scheduler(
-            optimizer,
-            total_steps=total_steps,
-            warmup_ratio=config.train.wsd.warmup_ratio,
-            stable_ratio=config.train.wsd.stable_ratio,
-            cooldown_ratio=config.train.wsd.cooldown_ratio,
-            cooldown_shape=config.train.wsd.cooldown_shape,
-            min_lr_ratio=config.train.wsd.min_lr_ratio,
-        )
+        if config.train.stage1.scheduler == "cosine":
+            scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+                optimizer,
+                T_max=max(total_steps, 1),
+                eta_min=config.train.stage1.lr_lora * config.train.wsd.min_lr_ratio,
+            )
+        else:
+            scheduler = build_wsd_scheduler(
+                optimizer,
+                total_steps=total_steps,
+                warmup_ratio=config.train.wsd.warmup_ratio,
+                stable_ratio=config.train.wsd.stable_ratio,
+                cooldown_ratio=config.train.wsd.cooldown_ratio,
+                cooldown_shape=config.train.wsd.cooldown_shape,
+                min_lr_ratio=config.train.wsd.min_lr_ratio,
+            )
         return optimizer, scheduler
 
     lr = config.train.lp.lr if stage == "lp" else config.train.stage2.lr
@@ -170,6 +178,10 @@ def _precision_flags() -> tuple[bool, bool]:
     if bf16_supported:
         return True, False
     return False, True
+
+
+def _wandb_enabled() -> bool:
+    return bool(os.getenv("WANDB_API_KEY")) and importlib.util.find_spec("wandb") is not None
 
 
 def _preprocess_logits(logits, labels):

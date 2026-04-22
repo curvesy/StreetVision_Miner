@@ -1,10 +1,22 @@
 inherits: a6000_natix_baseline_e15_lr1e4_fast
 
 run:
-  name: a6000_natix_baseline_e15_lr1e4_fast_rslora_compile
+  name: a6000_e10_wsd_lr1e4_cooldown_secondary
 
 model:
   torch_compile: true
 
-peft:
-  use_rslora: true
+train:
+  stage1:
+    scheduler: wsd
+    epochs: 10
+    lr_lora: 0.0001
+    lr_head_multiplier: 1.5
+    batch_size: 8
+    grad_accum: 4
+    weight_decay: 0.15
+
+  wsd:
+    warmup_ratio: 0.05
+    stable_ratio: 0.25
+    cooldown_ratio: 0.70

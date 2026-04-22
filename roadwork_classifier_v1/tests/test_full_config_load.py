@@ -55,6 +55,30 @@ def test_loads_a6000_ladder_configs() -> None:
     assert dora.peft.r == 32
 
 
+def test_loads_primary_cosine_and_secondary_wsd_configs() -> None:
+    cosine = load_experiment_config(CONF_ROOT / "a6000_natix_baseline_e15_lr1e4_fast.yaml")
+    wsd = load_experiment_config(CONF_ROOT / "a6000_natix_baseline_e15_lr1e4_fast_rslora_compile.yaml")
+    rslora = load_experiment_config(CONF_ROOT / "a6000_e10_cos_lr1e4_rslora_alpha8.yaml")
+
+    assert cosine.run.name == "a6000_e10_cos_lr1e4_primary"
+    assert cosine.model.torch_compile is True
+    assert cosine.model.gradient_checkpointing is False
+    assert cosine.train.stage1.scheduler == "cosine"
+    assert cosine.train.stage1.epochs == 10
+    assert cosine.train.stage1.lr_head_multiplier == 1.5
+    assert cosine.train.stage1.weight_decay == 0.15
+
+    assert wsd.run.name == "a6000_e10_wsd_lr1e4_cooldown_secondary"
+    assert wsd.train.stage1.scheduler == "wsd"
+    assert wsd.train.wsd.stable_ratio == 0.25
+    assert wsd.train.wsd.cooldown_ratio == 0.70
+
+    assert rslora.run.name == "a6000_e10_cos_lr1e4_rslora_alpha8"
+    assert rslora.peft.use_rslora is True
+    assert rslora.peft.alpha == 8
+    assert rslora.train.stage1.scheduler == "cosine"
+
+
 def test_peft_config_accepts_official_olora_init() -> None:
     config = load_experiment_config(CONF_ROOT / "cradiov4h_dual_lora_r64_pissa_lpft_wsd.yaml")
     config.peft = config.peft.model_copy(update={"init_lora_weights": "olora"})

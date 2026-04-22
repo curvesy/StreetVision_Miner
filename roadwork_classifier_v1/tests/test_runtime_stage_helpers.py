@@ -132,6 +132,55 @@ def test_build_trainer_enables_best_checkpoint_recovery_for_stage1(tmp_path) -> 
     assert trainer.args.gradient_checkpointing_kwargs == {"use_reentrant": False}
 
 
+def test_build_trainer_honors_torch_compile_and_wandb_gate(monkeypatch, tmp_path) -> None:
+    from datasets import Dataset
+    import roadwork_classifier_v1.train.trainer_factory as trainer_factory
+
+    class DummyConfig:
+        use_cache = False
+
+    class DummyModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.config = DummyConfig()
+            self.backbone = nn.Module()
+            self.backbone.lora_A = nn.Parameter(torch.ones(4, 4))
+            self.backbone.lora_B = nn.Parameter(torch.ones(4, 4))
+            self.head = nn.Linear(4, 2)
+
+        def forward(self, pixel_values=None, labels=None, **kwargs):
+            logits = self.head(pixel_values.float())
+            loss = None
+            if labels is not None:
+                loss = nn.CrossEntropyLoss()(logits, labels.long())
+            return type("Out", (), {"loss": loss, "logits": logits})
+
+    config = ExperimentConfig(
+        run=RunConfig(name="r", output_root=str(tmp_path)),
+        model=ModelConfig(backbone_type="cradiov4", model_name_or_path="repo", torch_compile=True),
+        data=DataConfig(),
+        peft=PeftConfig(),
+        train=TrainConfig(),
+        calibration=CalibrationConfig(),
+        tta=TTAConfig(),
+    )
+    dataset = Dataset.from_dict(
+        {
+            "pixel_values": [[0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0]],
+            "labels": [0, 1],
+        }
+    )
+
+    monkeypatch.delenv("WANDB_API_KEY", raising=False)
+    trainer = build_trainer(DummyModel(), config, dataset, dataset, stage="stage1")
+    assert trainer.args.torch_compile is True
+    assert trainer.args.report_to == []
+
+    monkeypatch.setenv("WANDB_API_KEY", "test-key")
+    monkeypatch.setattr(trainer_factory.importlib.util, "find_spec", lambda name: object() if name == "wandb" else None)
+    assert trainer_factory._wandb_enabled() is True
+
+
 def test_disk_guard_fails_when_free_space_is_too_low(tmp_path, monkeypatch) -> None:
     from collections import namedtuple
     import shutil

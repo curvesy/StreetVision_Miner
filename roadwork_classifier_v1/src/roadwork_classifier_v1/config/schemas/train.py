@@ -21,7 +21,7 @@ class LPConfig(BaseModel):
 class Stage1Config(BaseModel):
     enabled: bool = True
     epochs: int = Field(default=60, ge=1)
-    scheduler: Literal["wsd"] = "wsd"
+    scheduler: Literal["wsd", "cosine"] = "wsd"
     lr_lora: float = Field(default=1.5e-4, gt=0.0)
     lr_head_multiplier: float = Field(default=3.0, ge=1.0)
     batch_size: int = Field(default=4, ge=1)

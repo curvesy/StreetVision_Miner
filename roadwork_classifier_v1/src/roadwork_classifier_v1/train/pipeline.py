@@ -280,7 +280,8 @@ def run_stage2_stage(
         stage="stage2",
         callbacks=callbacks or None,
     )
-    trainer.train()
+    checkpoint = latest_valid_checkpoint(stage_dir(out, "stage2"))
+    trainer.train(resume_from_checkpoint=str(checkpoint) if checkpoint else None)
     raw_metrics = dict(trainer.evaluate())
     raw_artifact = save_full_model_candidate(model, candidate_dir(out, "stage2_partial", "raw"))
     ema_metrics = None
