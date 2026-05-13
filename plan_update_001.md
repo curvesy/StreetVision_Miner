@@ -787,7 +787,7 @@ EXPERIMENTS["cradiov4h_apex_r32"] = replace(
     lora_alpha=64,
     epochs_peft=10, epochs_partial=0,
     save_top_k=2, early_stopping=0, soup_strategy="none",
-    init_lora_weights="pissa_niter_16",
+    init_lora_weights="pissa_niter_16",dino
     mixing_mode="none", use_heavy_aug=False,
 )
 ```
